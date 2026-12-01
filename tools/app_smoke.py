@@ -48,6 +48,30 @@ def main():
     w.viewer.screenshot(os.path.join(out, "01_generado.png"))
     w.grab().save(os.path.join(out, "01_ventana.png"))
 
+    # Picar en el modelo: clic simulado sobre un punto visible del edificio
+    # (cara superior del ala, Z = 6 m) y comprobación del punto añadido.
+    n0 = len(w.points_panel.points())
+    w.points_panel.btn_pick.setChecked(True)
+    app.processEvents()
+    ren = w.viewer.plotter.renderer
+    target = (10.0, 10.0, 6.0)
+    ren.SetWorldPoint(*target, 1.0)
+    ren.WorldToDisplay()
+    dx, dy, _ = ren.GetDisplayPoint()
+    iren = w.viewer.plotter.iren.interactor
+    iren.SetEventInformation(int(round(dx)), int(round(dy)), 0, 0)
+    iren.InvokeEvent("LeftButtonPressEvent")
+    iren.InvokeEvent("LeftButtonReleaseEvent")
+    app.processEvents()
+    pts_after = w.points_panel.points()
+    w.points_panel.btn_pick.setChecked(False)
+    picked = pts_after[-1] if len(pts_after) > n0 else None
+    log.append(f"picar: objetivo {target} → {picked}")
+    if picked is not None:   # quitar el punto de prueba
+        w.points_panel.set_points(pts_after[:n0])
+        w.generate()
+        app.processEvents()
+
     t = time.time()
     res = run_analysis(w.parts, w.calc_panel.form.values())
     log.append(f"cálculo: {time.time()-t:.2f}s, {res['status']['title']}, "
@@ -67,6 +91,10 @@ def main():
     w.project.save(os.path.join(out, "prueba.andamio"))
     w._dirty = False
     log.append(f"OpenGL: {w._gl_renderer()}")
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
     print("\n".join(log))
     QtCore.QTimer.singleShot(300, w.close)
     app.exec()
