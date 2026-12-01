@@ -364,6 +364,43 @@ def auto_add_base_supports(model: Model, *, tol: float = 0.01) -> int:
     return n
 
 
+def auto_add_tie_wall_supports(model: Model) -> int:
+    """Apoya en la fachada el extremo libre de cada anclaje (tie).
+
+    El generador dibuja cada anclaje como un tubo corto desde el poste
+    exterior hasta el punto de fachada. En el modelo de barras ese punto
+    sólo lo toca el propio anclaje, así que sin apoyo queda suelto y el
+    sistema es singular ("Unstable node(s)").
+
+    Se modela como un anclaje real a la pared: el punto de fachada no se
+    desplaza (DX, DY, DZ restringidos). Los giros también se fijan, pero
+    como el anclaje lleva articulaciones en sus extremos
+    (`set_releases_by_type`, tie = "pinned") no transmite momento: el
+    apoyo se comporta como una rótula y el anclaje trabaja a axil.
+
+    Sólo se apoyan nodos a los que no llega ninguna barra que no sea
+    anclaje (el extremo del poste nunca se fija). Devuelve el número de
+    apoyos añadidos; respeta los que ya existan en esos nodos.
+    """
+    touching: dict[str, set[str]] = {}
+    for mem in model.members.values():
+        for nid in (mem.i_node, mem.j_node):
+            touching.setdefault(nid, set()).add(mem.member_type)
+    supported = {s.node for s in model.supports}
+    n = 0
+    for mem in model.members.values():
+        if mem.member_type != "tie":
+            continue
+        for nid in (mem.i_node, mem.j_node):
+            if touching.get(nid) != {"tie"} or nid in supported:
+                continue
+            model.add_support(nid, DX=True, DY=True, DZ=True,
+                              RX=True, RY=True, RZ=True)
+            supported.add(nid)
+            n += 1
+    return n
+
+
 def _check_results_for_nan(res: Results) -> str | None:
     """Devuelve un mensaje descriptivo si hay desplazamientos NaN, None si todo OK."""
     import math
@@ -405,6 +442,9 @@ def build_and_solve(
 
     # Empotrar la base si el usuario no añadió soportes (evita sistema singular)
     auto_add_base_supports(model)
+    # Extremo de fachada de los anclajes (después: la base sólo se empotra
+    # automáticamente si el modelo no tenía ningún apoyo)
+    auto_add_tie_wall_supports(model)
 
     # Releases por defecto si el modelo no los tiene tocados.
     set_releases_by_type(model)

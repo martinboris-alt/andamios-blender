@@ -61,6 +61,13 @@ GPU: en Windows, **Opciones → Usar la GPU de alto rendimiento** guarda la pref
 configuración de gráficos de Windows (se deshace desde Configuración > Pantalla > Gráficos).
 En Linux con NVIDIA PRIME se activa el render offload automáticamente para el proceso.
 
+### Anclajes a fachada en el cálculo
+
+El extremo de pared de cada anclaje se apoya automáticamente
+(`calc.pipeline.auto_add_tie_wall_supports`): el punto de fachada no se desplaza y, como el
+anclaje está articulado en sus extremos, trabaja a axil (no transmite momento a la pared). Vale
+para la app y para el add-on.
+
 ## Empaquetado
 
 ```bash
@@ -77,10 +84,6 @@ GitHub Action.
 
 ## Pendiente / fase 2
 
-- **Anclajes en el cálculo**: con `Anclajes a fachada` activado el solver da "Unstable node(s)"
-  porque el extremo del anclaje en la fachada queda libre en el modelo FEM. Pasa igual en el
-  add-on (el modelo es idéntico). Falta decidir la condición de contorno (apoyo articulado en el
-  punto de fachada, restringiendo al menos la dirección perpendicular).
 - Importación IFC (ifcopenshell) y nubes de puntos.
 - Exportación BOM a Excel, plano a PDF/DXF, modelo STEP/IFC.
 - Informe HTML con vistas 3D (`calc/report.py` usa capturas de Blender; en la app se harán con VTK).
