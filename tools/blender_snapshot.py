@@ -105,4 +105,5 @@ def main():
         print(f"[snapshot] {name}: {len(r['objects'])} objetos")
 
 
-main()
+if __name__ == "__main__":
+    main()

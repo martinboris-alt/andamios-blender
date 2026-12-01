@@ -296,13 +296,30 @@ def _get_addon_deck_catalog() -> dict | None:
     o None si no está disponible (entorno de tests sin el addon registrado)."""
     try:
         import andamios_addon
-        return getattr(andamios_addon, "_RINGLOCK_DECK_CATALOG", None)
+        cat = getattr(andamios_addon, "_RINGLOCK_DECK_CATALOG", None)
+        if cat is not None:
+            return cat
+    except ImportError:
+        pass
+    try:
+        from andamios_core.catalog import RINGLOCK_DECK_CATALOG
+        return RINGLOCK_DECK_CATALOG
     except ImportError:
         return None
 
 
-def enumerate_scaffold_objects(scene) -> list[dict]:
+def enumerate_parts(parts) -> list[dict]:
+    """Como `enumerate_scaffold_objects` pero a partir de las piezas del
+    núcleo (`andamios_core.Part`), sin Blender."""
+    from .parts_adapter import as_objects
+    return enumerate_scaffold_objects(None, objects=as_objects(parts))
+
+
+def enumerate_scaffold_objects(scene, objects=None) -> list[dict]:
     """Recorre la colección Scaffold y produce items para el BOM.
+
+    `objects`: iterable opcional de objetos (o `PartObject`) a usar en
+    lugar de la colección Scaffold de Blender.
 
     Cada item tiene:
         name        str   nombre del objeto Blender
@@ -312,15 +329,17 @@ def enumerate_scaffold_objects(scene) -> list[dict]:
         weight_kg   float
         deck_id     str   (sólo plank/trapdoor)
     """
-    import bpy
-    coll = bpy.data.collections.get("Scaffold")
-    if coll is None:
-        return []
+    if objects is None:
+        import bpy
+        coll = bpy.data.collections.get("Scaffold")
+        if coll is None:
+            return []
+        objects = coll.all_objects
 
     catalog = _get_addon_deck_catalog()
     items: list[dict] = []
 
-    for obj in coll.all_objects:
+    for obj in objects:
         if obj.type != "MESH":
             continue
         cat = category_for_name(obj.name)

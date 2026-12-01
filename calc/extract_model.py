@@ -92,9 +92,9 @@ def _tube_endpoints(obj):
 
 
 def _vec(x, y, z):
-    """Pequeño wrapper para evitar importar mathutils desde los tests."""
-    from mathutils import Vector  # import local: sólo se ejecuta con bpy disponible
-    return Vector((x, y, z))
+    """mathutils.Vector en Blender; Vector del núcleo fuera de Blender."""
+    from .parts_adapter import vec
+    return vec((x, y, z))
 
 
 def _iter_target_objects(scene):
@@ -184,6 +184,64 @@ def extract_from_scene(
 
     # Adjuntamos un mini-resumen al model como atributo arbitrario para
     # que los operadores de Blender lo puedan reportar.
+    model._extract_summary = {     # type: ignore[attr-defined]
+        "accepted": accepted,
+        "skipped": skipped,
+    }
+    return model
+
+
+def extract_from_parts(
+    parts: Iterable,
+    *,
+    tol: float = 1e-3,
+    material=None,
+    section=None,
+) -> Model:
+    """Construye un `Model` desde las piezas del núcleo (`andamios_core`),
+    sin Blender. Mismas reglas que `extract_from_scene`: sólo las
+    colecciones estructurales (Postes, Travesaños, Cruces, Anclajes)."""
+    from .parts_adapter import as_objects
+    objs = [o for o in as_objects(parts) if o.collection in _COLLECTION_NAMES]
+    return _model_from_objects(objs, tol=tol, material=material, section=section)
+
+
+def _model_from_objects(objects, *, tol, material, section) -> Model:
+    if material is None:
+        material = S235JR
+    if section is None:
+        section = CHS_48_3x3_2
+
+    model = Model()
+    model.add_material(material)
+    model.add_section(section)
+
+    skipped = 0
+    accepted = 0
+    for obj in objects:
+        mtype = _classify(obj.name)
+        if mtype is None:
+            skipped += 1
+            continue
+        ends = _tube_endpoints(obj)
+        if ends is None:
+            skipped += 1
+            continue
+        (ax, ay, az), (bx, by, bz), _L = ends
+        ni = model.get_or_create_node(ax, ay, az, tol=tol)
+        nj = model.get_or_create_node(bx, by, bz, tol=tol)
+        if ni == nj:
+            skipped += 1
+            continue
+        model.add_member(
+            i_node=ni,
+            j_node=nj,
+            section=section.name,
+            material=material.name,
+            member_type=mtype,
+            id=f"M_{obj.name}",
+        )
+        accepted += 1
     model._extract_summary = {     # type: ignore[attr-defined]
         "accepted": accepted,
         "skipped": skipped,

@@ -1034,7 +1034,7 @@ def kind_for_object_name(name: str) -> str | None:
     return None
 
 
-def extract_functional_elements_3d(scene) -> list[dict]:
+def extract_functional_elements_3d(scene, objects=None) -> list[dict]:
     """Recorre la colección Scaffold y devuelve los elementos funcionales
     con su centroide en coordenadas mundiales.
 
@@ -1042,14 +1042,16 @@ def extract_functional_elements_3d(scene) -> list[dict]:
     `label` se rellena para trampillas/escaleras (T/E); las plataformas y
     anclajes usan su forma como identificador visual.
     """
-    import bpy
-    from mathutils import Vector
+    from .parts_adapter import vec as Vector
 
-    coll = bpy.data.collections.get("Scaffold")
-    if coll is None:
-        return []
+    if objects is None:
+        import bpy
+        coll = bpy.data.collections.get("Scaffold")
+        if coll is None:
+            return []
+        objects = coll.all_objects
     out: list[dict] = []
-    for obj in coll.all_objects:
+    for obj in objects:
         if obj.type != "MESH":
             continue
         kind = kind_for_object_name(obj.name)
@@ -1881,7 +1883,7 @@ def build_validation_summary(scene) -> dict | None:
     }
 
 
-def extract_scaffold_lines_3d(scene) -> list[dict]:
+def extract_scaffold_lines_3d(scene, objects=None) -> list[dict]:
     """Recorre la colección Scaffold y devuelve list de dicts con
     p1, p2 (tuplas), category, name.
 
@@ -1897,16 +1899,18 @@ def extract_scaffold_lines_3d(scene) -> list[dict]:
     Antes el extractor asumía siempre el eje Z local, lo que
     convertía rodapiés en palitos de 4 cm (su espesor) en lugar de
     barras de 2,5 m (su longitud)."""
-    import bpy
-    from mathutils import Vector
     from .bom import category_for_name
+    from .parts_adapter import vec as Vector
 
-    coll = bpy.data.collections.get("Scaffold")
-    if coll is None:
-        return []
+    if objects is None:
+        import bpy
+        coll = bpy.data.collections.get("Scaffold")
+        if coll is None:
+            return []
+        objects = coll.all_objects
 
     out: list[dict] = []
-    for obj in coll.all_objects:
+    for obj in objects:
         if obj.type != "MESH":
             continue
         cat = category_for_name(obj.name)
