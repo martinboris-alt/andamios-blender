@@ -14,10 +14,14 @@ Write-Host "Andamios $version"
 & $py -m PyInstaller packaging\andamios.spec --noconfirm --distpath dist --workpath build\pyinstaller
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller ha fallado" }
 
-# Autotest del ejecutable congelado (importa el ejemplo, genera y calcula)
+# Autotest del ejecutable congelado (importa el ejemplo, genera y calcula).
+# En servidores de compilación (CI) no hay tarjeta gráfica ni OpenGL: allí se
+# hace sin ventana.
 $st = Join-Path $root "build\selftest"
-$p = Start-Process -FilePath "dist\Andamios\Andamios.exe" -ArgumentList "--selftest", "`"$st`"" -Wait -PassThru
-Get-Content (Join-Path $st "selftest.log")
+$mode = if ($env:CI) { "--selftest-headless" } else { "--selftest" }
+$p = Start-Process -FilePath "dist\Andamios\Andamios.exe" -ArgumentList $mode, "`"$st`"" -Wait -PassThru
+$log = Join-Path $st "selftest.log"
+if (Test-Path $log) { Get-Content $log } else { Write-Host "(el autotest no escribió log; código $($p.ExitCode))" }
 if ($p.ExitCode -ne 0) { throw "El autotest del ejecutable ha fallado" }
 
 $iscc = @(

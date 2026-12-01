@@ -20,6 +20,9 @@ def main(argv=None):
         except Exception:  # noqa: BLE001
             pass
 
+    if "--selftest-headless" in argv:
+        return _selftest_headless(argv[argv.index("--selftest-headless") + 1])
+
     from .gpu import apply_linux_prime_offload
     apply_linux_prime_offload()
 
@@ -81,6 +84,43 @@ def _selftest(app, w, out_dir):
         f.write(msg + "\n")
     w._dirty = False
     w.close()
+    return code
+
+
+def _selftest_headless(out_dir):
+    """Como `--selftest` pero sin abrir ventana ni OpenGL (servidores de
+    compilación sin tarjeta gráfica): comprueba que el ejecutable congelado
+    lleva todo lo necesario para importar, generar, calcular y exportar."""
+    import traceback
+    os.makedirs(out_dir, exist_ok=True)
+    try:
+        base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        samples = os.path.join(base, "samples")
+        import PySide6.QtWidgets  # noqa: F401  (empaquetado de Qt)
+        import pyvistaqt  # noqa: F401
+        import vtkmodules.vtkRenderingOpenGL2  # noqa: F401
+        from andamios_core import ScaffoldParams, generate_parts
+        from calc.standalone import cad_sheets_html, run_analysis, write_bom_html
+        from . import importers
+        from .mesh_build import export_mesh
+        model = importers.load_geometry(os.path.join(samples, "edificio_L.step"), "auto")
+        pts, closed = importers.simplify_closed(
+            importers.load_path(os.path.join(samples, "trayectoria_L.csv"))[0])
+        params = ScaffoldParams(closed_loop=bool(closed))
+        parts, _ = generate_parts(pts, params)
+        res = run_analysis(parts)
+        write_bom_html(os.path.join(out_dir, "bom.html"), parts)
+        html, n = cad_sheets_html(parts, pts, params, analysis=res)
+        with open(os.path.join(out_dir, "plano.html"), "w", encoding="utf-8") as f:
+            f.write(html)
+        export_mesh(parts, os.path.join(out_dir, "andamio.glb"))
+        msg = (f"OK (sin ventana) cuerpos={len(model.bodies)} piezas={len(parts)} "
+               f"estado={res['status']['title']} util={float(res['status']['worst']):.2f} hojas={n}")
+        code = 0
+    except Exception:  # noqa: BLE001
+        msg, code = "ERROR\n" + traceback.format_exc(), 1
+    with open(os.path.join(out_dir, "selftest.log"), "w", encoding="utf-8") as f:
+        f.write(msg + "\n")
     return code
 
 
