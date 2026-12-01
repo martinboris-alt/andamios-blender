@@ -1,8 +1,8 @@
 # Compila la aplicación de escritorio (Windows: instalador; Linux: .deb + tar.gz)
 # y deja los ficheros como "artifacts" de la ejecución. NO publica releases.
 #
-# Se lanza a mano (Actions → "App de escritorio" → Run workflow) o al subir una
-# etiqueta app-v*. Para publicar, descarga los artifacts y súbelos tú.
+# Se lanza a mano (Actions → "App de escritorio" → Run workflow), al subir una
+# etiqueta app-v* o al subir una rama feature/app-*. Para publicar, descarga los artifacts y súbelos tú.
 name: App de escritorio
 
 on:
@@ -10,6 +10,10 @@ on:
   push:
     tags:
       - "app-v*"
+    # Mientras la app vive en su rama (el botón "Run workflow" sólo aparece
+    # cuando el flujo está en master)
+    branches:
+      - "feature/app-*"
 
 permissions:
   contents: read
