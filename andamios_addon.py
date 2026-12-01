@@ -19,262 +19,44 @@ from bpy.props import (
 )
 from bpy.types import Panel, Operator, PropertyGroup, UIList
 
+import os as _os
+import sys as _sys
+
+
+def _addon_dir():
+    """Carpeta de este archivo (donde viven calc/ y andamios_core/)."""
+    try:
+        return _os.path.dirname(_os.path.abspath(__file__))
+    except NameError:
+        # Ejecutado desde el Text Editor de Blender sin __file__.
+        try:
+            text = bpy.context.space_data.text
+            if text and text.filepath:
+                return _os.path.dirname(_os.path.abspath(bpy.path.abspath(text.filepath)))
+        except Exception:
+            pass
+    return None
+
+
+_HERE = _addon_dir()
+if _HERE and _HERE not in _sys.path:
+    _sys.path.insert(0, _HERE)
+
+# Núcleo geométrico y catálogo (Python puro, compartido con la app de escritorio)
+from andamios_core import ScaffoldParams  # noqa: E402
+from andamios_core.generator import generate_scaffold as _core_generate_scaffold  # noqa: E402
+from andamios_core.parts import Builder as _CoreBuilder  # noqa: E402
+from andamios_core.catalog import (  # noqa: E402,F401
+    TUBE_DIAM, PLANK_THICKNESS, PLANK_WIDTH, TOEBOARD_HEIGHT,
+    SYSTEM_FAMILY, LONGITUDINAL_MODULES, ROSETTE_PITCH_M, SYSTEM_WIDTHS,
+    TUBE_OUTER_DIAMETER, TUBE_WALL_THICKNESS, DECK_WIDTHS, COMPATIBLE_BRANDS,
+    APPLICABLE_STANDARDS, LOAD_CLASS_QK, DECK_GAP_MAX_MM,
+    _ringlock_deck, _build_catalog, _RINGLOCK_DECK_CATALOG, _deck_spec,
+    _find_matching_deck, deck_to_fem_loads, deck_verify_self_bending,
+    _BAY_LENGTH_CATALOGS, _POLE_LENGTH_CATALOGS, _bay_lengths_for_segment,
+)
+
 SCAFFOLD_COLLECTION = "Scaffold"
-TUBE_DIAM = 0.0489  # 48.3 mm typical scaffold tube (EN 39 / EN 12810 nominal: 48.3 mm)
-PLANK_THICKNESS = 0.04
-PLANK_WIDTH = 0.32
-TOEBOARD_HEIGHT = 0.15
-
-
-# ===========================================================================
-# Sistema Ringlock europeo — constantes (EN 12810 / EN 12811 / EN 39)
-# ---------------------------------------------------------------------------
-# Conjunto de constantes que definen el sistema multidireccional Ringlock europeo,
-# compatible de facto con Layher Allround, PERI UP Flex/Rosett, ULMA BRIO y Doka
-# Ringlock. Estos valores son los que tipifica EN 12810/EN 12811 para los andamios
-# de fachada con componentes prefabricados.
-# ===========================================================================
-
-SYSTEM_FAMILY = "Ringlock_EU"
-LONGITUDINAL_MODULES = (0.73, 1.09, 1.57, 2.07, 2.57, 3.07)   # luces estándar en m
-ROSETTE_PITCH_M = 0.50                                         # separación rosetas
-SYSTEM_WIDTHS = (0.73, 1.09)                                   # anchuras de andamio
-TUBE_OUTER_DIAMETER = 0.0483                                   # m, Ø48,3 mm nominal
-TUBE_WALL_THICKNESS = 0.0032                                   # m, 3,2 mm
-DECK_WIDTHS = (0.32, 0.61)                                     # anchuras estándar bandeja
-COMPATIBLE_BRANDS = (
-    "Layher_Allround", "PERI_UP", "ULMA_BRIO", "Doka_Ringlock", "Generic_Ringlock_EU",
-)
-APPLICABLE_STANDARDS = (
-    "EN 12810-1", "EN 12810-2", "EN 12811-1", "EN 12811-2", "EN 12811-3",
-)
-LOAD_CLASS_QK = {1: 0.75, 2: 1.50, 3: 2.00, 4: 3.00, 5: 4.50, 6: 6.00}  # kN/m²
-DECK_GAP_MAX_MM = 25.0                                         # EN 12811-1
-
-
-# ---------------------------------------------------------------------------
-# Catálogo de bandejas Ringlock europeo (5 referencias precargadas)
-# ---------------------------------------------------------------------------
-# Valores estructurales (MRd, VRd, EI) son CONSERVADORES calculados desde la sección
-# y la fy del material — no provienen de catálogo de fabricante específico. Marcado
-# `is_estimated=True` para que el informe estructural lo señale. Cuando dispongamos
-# de DoP / certificados Layher/PERI/ULMA, sustituir los valores aquí.
-# ---------------------------------------------------------------------------
-
-def _ringlock_deck(id_code, display_name, manufacturer, length, width, mass_kg,
-                   construction, load_class, MRd, VRd, EI, functional="standard",
-                   slip="R10", surface="perforated_antislip", is_estimated=True):
-    return {
-        "id_code": id_code,
-        "display_name": display_name,
-        "manufacturer": manufacturer,
-        "system_family": SYSTEM_FAMILY,
-        "system_compatibility": SYSTEM_FAMILY,
-        "nominal_length": length,
-        "deck_width": width,
-        "total_width": width + 0.020,           # +20 mm por ganchos laterales
-        "profile_height": 0.060 if "steel" in construction else 0.050,
-        "hook_pitch": length,
-        "hook_type": "claw_hinged",
-        "construction_type": construction,
-        "self_weight_kg": mass_kg,
-        "weight_per_m2": mass_kg / max(0.01, length * width),
-        "horizontal_projected_area": length * width,
-        "vertical_projected_area": length * (0.060 if "steel" in construction else 0.050),
-        "load_class": load_class,
-        "qk_uniform_kN_m2": LOAD_CLASS_QK.get(load_class, 1.5),
-        "F1_concentrated_kN": 1.5,
-        "F2_concentrated_kN": 1.0,
-        "MRd_kNm": MRd,
-        "VRd_kN": VRd,
-        "EI_kNm2": EI,
-        "delta_admissible_ratio": 1.0 / 100.0,
-        "slip_class": slip,
-        "gap_to_adjacent_max_mm": DECK_GAP_MAX_MM,
-        "integrated_toeboard": False,
-        "anti_uplift": True,
-        "fire_class": None,
-        "functional_type": functional,
-        "surface_finish": surface,
-        "ce_marked": True,
-        "certified_standards": APPLICABLE_STANDARDS,
-        "is_estimated": is_estimated,
-    }
-
-
-# Helper: genera todas las longitudes para un perfil dado.
-def _build_catalog():
-    cat = {}
-    # 6.1 Acero galvanizado, 0.32 m de ancho — disponible en TODAS las longitudes
-    for L in LONGITUDINAL_MODULES:
-        cls = 5 if L <= 1.57 else (4 if L <= 2.57 else 3)
-        kg = 8.0 * L            # 8 kg/m
-        # Conservadores aproximados (sección U 50×30×1.5 mm S350GD+Z, fy=350 MPa)
-        MRd = 0.85 * (350e3 * 5e-6) / 1.10                   # kN·m
-        VRd = 0.85 * (350e3 / 1.732 * 1.5e-4) / 1.10         # kN
-        EI = 210e6 * 8e-7                                     # kN·m² aprox
-        cat[f"Deck_Steel_032_{int(L*100):03d}"] = _ringlock_deck(
-            id_code=f"Deck_Steel_032_{int(L*100):03d}",
-            display_name=f"Deck Steel 0.32 × {L:.2f} m (clase {cls})",
-            manufacturer="Generic_Ringlock_EU",
-            length=L, width=0.32, mass_kg=kg,
-            construction="steel", load_class=cls,
-            MRd=round(MRd, 2), VRd=round(VRd, 1), EI=round(EI, 1),
-        )
-    # 6.2 Acero 0.61 m (perfil doble)
-    for L in LONGITUDINAL_MODULES:
-        cls = 5 if L <= 1.57 else (4 if L <= 2.57 else 3)
-        kg = 14.0 * L           # ≈ 14 kg/m (doble perfil)
-        cat[f"Deck_Steel_061_{int(L*100):03d}"] = _ringlock_deck(
-            id_code=f"Deck_Steel_061_{int(L*100):03d}",
-            display_name=f"Deck Steel 0.61 × {L:.2f} m (clase {cls})",
-            manufacturer="Generic_Ringlock_EU",
-            length=L, width=0.61, mass_kg=kg,
-            construction="steel", load_class=cls,
-            MRd=round(0.85 * 350e3 * 9e-6 / 1.10, 2),
-            VRd=round(0.85 * 350e3 / 1.732 * 2.5e-4 / 1.10, 1),
-            EI=round(210e6 * 1.5e-6, 1),
-        )
-    # 6.3 Marco aluminio + tablero LVL fenólico, 0.61 m
-    for L in (1.57, 2.07, 2.57, 3.07):
-        cat[f"Deck_AluLVL_061_{int(L*100):03d}"] = _ringlock_deck(
-            id_code=f"Deck_AluLVL_061_{int(L*100):03d}",
-            display_name=f"Deck Alu+LVL 0.61 × {L:.2f} m",
-            manufacturer="Generic_Ringlock_EU",
-            length=L, width=0.61, mass_kg=6.0 * L,           # más ligera
-            construction="alu_lvl", load_class=3,
-            MRd=round(0.75 * 260e3 * 8e-6 / 1.10, 2),
-            VRd=round(0.75 * 260e3 / 1.732 * 2e-4 / 1.10, 1),
-            EI=round(70e6 * 2e-6, 1),
-            surface="phenolic_antislip",
-        )
-    # 6.4 Aluminio extruido completo, 0.32 m
-    for L in (1.57, 2.07, 2.57, 3.07):
-        cat[f"Deck_Aluminum_032_{int(L*100):03d}"] = _ringlock_deck(
-            id_code=f"Deck_Aluminum_032_{int(L*100):03d}",
-            display_name=f"Deck Aluminium 0.32 × {L:.2f} m",
-            manufacturer="Generic_Ringlock_EU",
-            length=L, width=0.32, mass_kg=4.5 * L,
-            construction="aluminum", load_class=4,
-            MRd=round(0.85 * 260e3 * 5e-6 / 1.10, 2),
-            VRd=round(0.85 * 260e3 / 1.732 * 1.5e-4 / 1.10, 1),
-            EI=round(70e6 * 8e-7, 1),
-            surface="embossed",
-        )
-    # 6.5 Trampilla con escalera plegable (Alu+LVL 0.61 m)
-    for L in (2.57, 3.07):
-        cat[f"Deck_Trapdoor_AluLVL_061_{int(L*100):03d}"] = _ringlock_deck(
-            id_code=f"Deck_Trapdoor_AluLVL_061_{int(L*100):03d}",
-            display_name=f"Deck Trapdoor 0.61 × {L:.2f} m",
-            manufacturer="Generic_Ringlock_EU",
-            length=L, width=0.61, mass_kg=11.0 * L,            # +escalera
-            construction="alu_lvl", load_class=3,
-            MRd=round(0.75 * 260e3 * 8e-6 / 1.10, 2),
-            VRd=round(0.75 * 260e3 / 1.732 * 2e-4 / 1.10, 1),
-            EI=round(70e6 * 2e-6, 1),
-            functional="trapdoor_with_ladder",
-            surface="phenolic_antislip",
-        )
-    return cat
-
-
-_RINGLOCK_DECK_CATALOG = _build_catalog()
-
-
-def _deck_spec(deck_id):
-    """Return the deck spec dict from the catalog, or None if not found."""
-    return _RINGLOCK_DECK_CATALOG.get(deck_id)
-
-
-def _find_matching_deck(target_length, target_width, material_pref="ANY", tol_mm=5.0):
-    """Find the catalog deck whose nominal_length and deck_width best match the target.
-    Returns (deck_id, length_error_mm, width_error_mm, exact_match_bool) or (None,...,False)
-    if no entry passes the material filter.
-
-    Scoring prioritises length match (more critical for span), then width."""
-    best = None
-    best_score = float('inf')
-    for did, spec in _RINGLOCK_DECK_CATALOG.items():
-        if material_pref != 'ANY':
-            ct = spec["construction_type"]
-            if material_pref == 'STEEL' and not ct.startswith("steel"):
-                continue
-            if material_pref == 'ALUMINUM' and ct != "aluminum":
-                continue
-            if material_pref == 'ALU_LVL' and ct != "alu_lvl":
-                continue
-        len_err = abs(spec["nominal_length"] - target_length)
-        width_err = abs(spec["deck_width"] - target_width)
-        score = len_err * 100 + width_err * 50
-        if score < best_score:
-            best_score = score
-            best = did
-    if best is None:
-        return None, None, None, False
-    spec = _RINGLOCK_DECK_CATALOG[best]
-    len_err_mm = (spec["nominal_length"] - target_length) * 1000.0
-    w_err_mm = (spec["deck_width"] - target_width) * 1000.0
-    exact = abs(len_err_mm) <= tol_mm and abs(w_err_mm) <= tol_mm
-    return best, len_err_mm, w_err_mm, exact
-
-
-def deck_to_fem_loads(deck_id, bay_len=None, ledger_a_id=None, ledger_b_id=None):
-    """Cargas que la bandeja transmite a sus dos travesaños receptores.
-
-    No modela la bandeja como elemento viga del FEM (sobre-discretización innecesaria):
-    devuelve cargas equivalentes que el solver puede aplicar a los ledgers.
-    Stub para Fase estructural — los datos están listos, falta el solver que los consuma.
-    """
-    spec = _deck_spec(deck_id)
-    if spec is None:
-        return None
-    g = 9.81
-    sw_total_kN = spec["self_weight_kg"] * g / 1000.0
-    qk = spec["qk_uniform_kN_m2"]
-    return {
-        "deck_id": deck_id,
-        "self_weight_total_kN": round(sw_total_kN, 3),
-        "self_weight_per_ledger_kN": round(sw_total_kN * 0.5, 3),
-        "qk_uniform_kN_m2": qk,
-        "qk_lineal_per_ledger_kN_m": round(qk * spec["deck_width"] * 0.5, 3),
-        "F1_concentrated_kN": spec["F1_concentrated_kN"],
-        "F2_concentrated_kN": spec["F2_concentrated_kN"],
-        "ledger_a_id": ledger_a_id,
-        "ledger_b_id": ledger_b_id,
-        "bay_len": bay_len if bay_len is not None else spec["nominal_length"],
-    }
-
-
-def deck_verify_self_bending(deck_id, span, qd_design_kN_m2):
-    """Verifica la bandeja como viga biapoyada con luz `span` y carga `qd_design` kN/m².
-    EN 12811-1: comprobación local del propio deck. Devuelve util por concepto y pass/fail.
-    """
-    spec = _deck_spec(deck_id)
-    if spec is None or span <= 1e-3:
-        return None
-    q = qd_design_kN_m2 * spec["deck_width"]      # kN/m
-    L = span
-    MEd = q * L * L / 8.0                          # kN·m
-    VEd = q * L * 0.5                              # kN
-    EI = max(0.001, spec["EI_kNm2"])
-    delta_mm = 5.0 * q * (L ** 4) / (384.0 * EI) * 1000.0
-    delta_lim_mm = L * spec["delta_admissible_ratio"] * 1000.0
-    util_M = MEd / max(0.001, spec["MRd_kNm"])
-    util_V = VEd / max(0.001, spec["VRd_kN"])
-    util_d = delta_mm / max(0.001, delta_lim_mm)
-    util_max = max(util_M, util_V, util_d)
-    return {
-        "deck_id": deck_id,
-        "span": L,
-        "qd_design": qd_design_kN_m2,
-        "MEd_kNm": round(MEd, 3),  "MRd_kNm": spec["MRd_kNm"],  "util_M": round(util_M, 3),
-        "VEd_kN":  round(VEd,  2), "VRd_kN":  spec["VRd_kN"],   "util_V": round(util_V, 3),
-        "delta_mm": round(delta_mm, 2), "delta_lim_mm": round(delta_lim_mm, 2),
-        "util_delta": round(util_d, 3),
-        "util_max": round(util_max, 3),
-        "pass": util_max <= 1.0,
-    }
-
 
 def _deck_catalog_enum_items(self, context):
     """Lista filtrable para EnumProperty. Filtros tomados de la prop activa."""
@@ -421,142 +203,6 @@ def _make_rosette(pos, outer_diameter, inner_diameter, thickness, name, coll):
     obj.location = pos
     return obj
 
-
-def _make_jack_base(top_pos, jack_height, name, coll):
-    """Husillo de base: vástago + plato cuadrado bajo el pole.
-
-    top_pos: posición donde el pole empieza (= top del husillo).
-    El husillo se extiende hacia abajo por jack_height; el plato apoya en el suelo.
-    """
-    if jack_height <= 0.001:
-        return None
-    plate_z_bottom = top_pos.z - jack_height
-    plate_thickness = 0.02
-    plate_center = Vector((top_pos.x, top_pos.y, plate_z_bottom + plate_thickness * 0.5))
-    plate = _make_box(plate_center, (0.15, 0.15, plate_thickness), f"{name}_plate", coll)
-    rod_bot = Vector((top_pos.x, top_pos.y, plate_z_bottom + plate_thickness))
-    _make_tube(rod_bot, top_pos, TUBE_DIAM * 0.85, f"{name}_rod", coll)
-    return plate
-
-
-def _make_quad_plank(quad_xy, name, coll, thickness, z_top):
-    """Create a planar 4-vertex plank from XY-positions. Top face at z_top."""
-    mesh = bpy.data.meshes.new(name)
-    bm = bmesh.new()
-    z_bot = z_top - thickness
-    v_bot = [bm.verts.new((p.x, p.y, z_bot)) for p in quad_xy]
-    v_top = [bm.verts.new((p.x, p.y, z_top)) for p in quad_xy]
-    bm.verts.ensure_lookup_table()
-    bm.faces.new(list(reversed(v_bot)))
-    bm.faces.new(v_top)
-    for k in range(4):
-        nxt = (k + 1) % 4
-        bm.faces.new([v_bot[k], v_bot[nxt], v_top[nxt], v_top[k]])
-    bm.normal_update()
-    bm.to_mesh(mesh)
-    bm.free()
-    obj = bpy.data.objects.new(name, mesh)
-    coll.objects.link(obj)
-    return obj
-
-
-def _make_trapdoor_lid(hinge_world, hinge_dir_xy, away_dir_xy, length, width, thickness, open_angle_rad, name, coll):
-    """Create a hinged trapdoor lid as a tilted-up plank.
-
-    hinge_world: world position of the hinge edge midpoint (Vector)
-    hinge_dir_xy: unit XY vector along the hinge edge (mesh-local +x)
-    away_dir_xy:  unit XY vector pointing from the hinge into the lid when CLOSED
-    length:       lid dimension along the hinge
-    width:        lid dimension from hinge to free edge (when closed)
-    open_angle_rad: 0 = lid lying flat on the deck, pi/2 = vertical
-    """
-    h = Vector(hinge_dir_xy).normalized()
-    a_closed = Vector(away_dir_xy).normalized()
-    up = Vector((0.0, 0.0, 1.0))
-    # Rotation around the hinge axis: y' = y cos θ + z sin θ, z' = -y sin θ + z cos θ
-    a_tilted = a_closed * cos(open_angle_rad) + up * sin(open_angle_rad)
-    z_tilted = -a_closed * sin(open_angle_rad) + up * cos(open_angle_rad)
-
-    half_l = length * 0.5
-    base = [
-        h * (-half_l),
-        h * ( half_l),
-        h * ( half_l) + a_tilted * width,
-        h * (-half_l) + a_tilted * width,
-    ]
-    top = [v + z_tilted * thickness for v in base]
-
-    mesh = bpy.data.meshes.new(name)
-    bm = bmesh.new()
-    v_bot = [bm.verts.new((p.x, p.y, p.z)) for p in base]
-    v_top = [bm.verts.new((p.x, p.y, p.z)) for p in top]
-    bm.verts.ensure_lookup_table()
-    bm.faces.new(list(reversed(v_bot)))
-    bm.faces.new(v_top)
-    for k in range(4):
-        nxt = (k + 1) % 4
-        bm.faces.new([v_bot[k], v_bot[nxt], v_top[nxt], v_top[k]])
-    bm.normal_update()
-    bm.to_mesh(mesh)
-    bm.free()
-    obj = bpy.data.objects.new(name, mesh)
-    coll.objects.link(obj)
-    obj.location = hinge_world
-    return obj
-
-
-def _make_hinge_marker(hinge_world, hinge_axis_xy, lid_length, name, coll):
-    """Two cylindrical knuckles + a thin pin going through them along the hinge axis.
-
-    The pin makes the hinge geometry obvious from any angle — workers can see at a
-    glance which way the trapdoor opens.
-    """
-    a = Vector(hinge_axis_xy).normalized()
-    knuckle_len = 0.06
-    knuckle_diam = 0.035
-    pin_diam = TUBE_DIAM * 0.20
-    pin_len = lid_length * 0.85
-    objs = []
-    for offset_factor, suffix in ((-0.30, "L"), (+0.30, "R")):
-        center = hinge_world + a * (offset_factor * lid_length)
-        p1 = center - a * (knuckle_len * 0.5)
-        p2 = center + a * (knuckle_len * 0.5)
-        o = _make_tube(p1, p2, knuckle_diam, f"{name}_{suffix}", coll)
-        if o is not None:
-            objs.append(o)
-    p1 = hinge_world - a * (pin_len * 0.5)
-    p2 = hinge_world + a * (pin_len * 0.5)
-    o = _make_tube(p1, p2, pin_diam, f"{name}_pin", coll)
-    if o is not None:
-        objs.append(o)
-    return objs
-
-
-def _make_lid_handle(hinge_world, hinge_dir_xy, away_dir_xy, lid_length, lid_width,
-                     open_angle_rad, name, coll):
-    """U-shaped handle on the free edge of the trapdoor lid.
-
-    Two short posts perpendicular to the lid surface joined by a horizontal bar.
-    Spans ~40 % of the hinge-edge length.
-    """
-    h = Vector(hinge_dir_xy).normalized()
-    a_closed = Vector(away_dir_xy).normalized()
-    up = Vector((0.0, 0.0, 1.0))
-    a_tilted = a_closed * cos(open_angle_rad) + up * sin(open_angle_rad)
-    z_tilted = -a_closed * sin(open_angle_rad) + up * cos(open_angle_rad)
-    free_mid = hinge_world + a_tilted * (lid_width * 0.92)
-    handle_height = 0.05
-    handle_span = lid_length * 0.40
-    p_left = free_mid + h * (-handle_span * 0.5)
-    p_right = free_mid + h * (+handle_span * 0.5)
-    p_left_top = p_left + z_tilted * handle_height
-    p_right_top = p_right + z_tilted * handle_height
-    handle_d = TUBE_DIAM * 0.30
-    _make_tube(p_left, p_left_top, handle_d, f"{name}_l", coll)
-    _make_tube(p_right, p_right_top, handle_d, f"{name}_r", coll)
-    _make_tube(p_left_top, p_right_top, handle_d, f"{name}_bar", coll)
-
-
 _MATERIAL_COLORS = {
     "Postes":      (0.20, 0.45, 0.85, 1.0),   # azul acero
     "Travesaños":  (0.40, 0.65, 0.95, 1.0),   # azul claro
@@ -618,1056 +264,109 @@ def _apply_category_materials(root_coll, props=None):
                 obj.data.materials[0] = mat
 
 
-def _ladder(p_bottom, p_top, width, rung_count, name, coll, side_axis=None):
-    p_bot = Vector(p_bottom)
-    p_top = Vector(p_top)
-    up = p_top - p_bot
-    if up.length < 1e-6 or rung_count <= 0:
-        return []
-    if side_axis is not None:
-        side_v = Vector(side_axis)
-        side_v.z = 0.0
-        if side_v.length < 1e-6:
-            side_v = Vector((1.0, 0.0, 0.0))
-        side = side_v.normalized() * (width * 0.5)
-    else:
-        side = Vector((up.y, -up.x, 0.0))
-        if side.length < 1e-6:
-            side = Vector((1.0, 0.0, 0.0))
-        side = side.normalized() * (width * 0.5)
-
-    rail_d = TUBE_DIAM * 0.6
-    rung_d = TUBE_DIAM * 0.5
-
-    objs = []
-    rail_a = _make_tube(p_bot + side, p_top + side, rail_d, f"{name}_rail_a", coll)
-    rail_b = _make_tube(p_bot - side, p_top - side, rail_d, f"{name}_rail_b", coll)
-    objs += [o for o in (rail_a, rail_b) if o]
-
-    # Distribute rungs leaving a clearance from each extremity (~0.15 m, capped at 10 % of L
-    # so very short ladders still get rungs).
-    total_length = up.length
-    clearance = min(0.15, total_length * 0.10)
-    usable = max(1e-3, total_length - 2.0 * clearance)
-    for i in range(rung_count):
-        t = (clearance + (i + 0.5) * usable / rung_count) / total_length
-        center_low = p_bot + (p_top - p_bot) * t
-        a = center_low + side
-        b = center_low - side
-        r = _make_tube(a, b, rung_d, f"{name}_rung_{i:02d}", coll)
-        if r:
-            objs.append(r)
-    return objs
-
-
-# ---------------------------------------------------------------------------
-# Generator (polyline + corner handling)
-# ---------------------------------------------------------------------------
-
-_BAY_LENGTH_CATALOGS = {
-    'GENERIC': [1.0, 1.5, 2.0, 2.5, 3.0],
-    'LAYHER':  [0.73, 1.09, 1.40, 1.57, 1.73, 2.07, 2.57, 3.07],
-}
-
-_POLE_LENGTH_CATALOGS = {
-    'GENERIC': [0.5, 1.0, 1.5, 2.0, 2.5, 3.0],
-    'LAYHER':  [0.5, 1.0, 1.5, 2.0, 3.0, 4.0],
-}
-
-
-def _bay_lengths_for_segment(segment_length, catalog_lengths, max_leftover=0.05):
-    """Find the combination of standard bay lengths that fits `segment_length` with the
-    smallest possible leftover (compensation piece appended at the end if > max_leftover).
-
-    Algorithm: dynamic programming over cm-discretised target. Reconstructs prefering the
-    largest standard pieces (fewer joints, fewer pieces).
-    """
-    if not catalog_lengths or segment_length <= 0.01:
-        return [max(0.0, segment_length)]
-
-    target_cm = max(1, round(segment_length * 100))
-    lens_cm = sorted({round(L * 100) for L in catalog_lengths if L > 0}, reverse=True)
-    if not lens_cm:
-        return [segment_length]
-
-    reachable = [False] * (target_cm + 1)
-    reachable[0] = True
-    for i in range(target_cm + 1):
-        if not reachable[i]:
-            continue
-        for L in lens_cm:
-            j = i + L
-            if j <= target_cm:
-                reachable[j] = True
-
-    best_cm = target_cm
-    while best_cm > 0 and not reachable[best_cm]:
-        best_cm -= 1
-
-    pieces_cm = []
-    cur = best_cm
-    while cur > 0:
-        for L in lens_cm:
-            if L <= cur and reachable[cur - L]:
-                pieces_cm.append(L)
-                cur -= L
-                break
-        else:
-            break
-
-    pieces = [L / 100.0 for L in pieces_cm]
-    leftover = segment_length - sum(pieces)
-    if leftover > max_leftover:
-        pieces.append(leftover)
-    elif pieces and abs(leftover) > 1e-3:
-        pieces[-1] += leftover
-    return pieces
-
 
 def _path_objects(props):
     return [item.obj for item in props.path_points if item.obj is not None]
 
 
-def _compute_path_geometry(props):
-    """Return (P, forwards, perps, seg_lens, front_corners, back_corners).
+class BlenderBuilder(_CoreBuilder):
+    """Builder que crea objetos de Blender para las piezas que emite el
+    generador del núcleo (`andamios_core.generator`). Conserva nombres,
+    colecciones, mallas compartidas y materiales de siempre."""
 
-    P: world positions flattened to base_z (length n_verts).
-    forwards/perps/seg_lens: per-segment unit vectors and lengths (length n_segs).
-    front_corners: same as P (vertex positions on the front row).
-    back_corners: per-vertex back-row positions, with bisector offset at interior corners
-                  so the perpendicular distance to each adjacent segment equals depth.
+    def __init__(self, props=None):
+        self.props = props
+        self.root = None
+        self.colls = {}
 
-    The "back" side is to the left of forward (90° CCW perp). Build your polyline
-    so the scaffold extends to that side relative to the path direction.
-    """
-    objs = _path_objects(props)
-    if len(objs) < 2:
-        raise RuntimeError("Añade al menos 2 puntos a la trayectoria.")
+    def begin(self, root, collections):
+        # Las mallas de la generación anterior quedan huérfanas al borrar la
+        # colección: hay que vaciar las cachés para no reutilizarlas.
+        _TUBE_MESH_CACHE.clear()
+        _BOX_MESH_CACHE.clear()
+        _clear_collection(root)
+        self.root = _ensure_collection(root)
+        self.colls = {c: _ensure_collection(c, self.root) for c in collections}
 
-    use_terrain = bool(getattr(props, 'use_terrain_z', False))
-    base_z = props.base_z
-    P = []
-    for o in objs:
-        v = o.matrix_world.translation.copy()
-        if not use_terrain:
-            v.z = base_z
-        # Otherwise keep each empty's actual Z (= terrain elevation at that point)
-        P.append(v)
+    def tube(self, p1, p2, diameter, name, coll):
+        return _make_tube(Vector(tuple(p1)), Vector(tuple(p2)), diameter, name, self.colls[coll])
 
-    closed = bool(getattr(props, 'closed_loop', False)) and len(P) >= 3
-    n_pts = len(P)
-    n_segs = n_pts if closed else n_pts - 1
-    forwards = []
-    perps = []
-    seg_lens = []
-    for i in range(n_segs):
-        i_next = (i + 1) % n_pts
-        d = P[i_next] - P[i]
-        L = d.length
-        if L < 1e-3:
-            raise RuntimeError(f"Los puntos {i} y {i_next} coinciden — sepáralos.")
-        f = d / L
-        forwards.append(f)
-        perps.append(Vector((-f.y, f.x, 0.0)).normalized())
-        seg_lens.append(L)
+    def box(self, center, size, name, coll, rotation_z=0.0):
+        return _make_box(tuple(center), tuple(size), name, self.colls[coll], rotation_z=rotation_z)
 
-    depth = max(0.3, props.scaffold_depth)
-    front_corners = list(P)
-    back_corners = []
-    for i, p in enumerate(P):
-        if closed:
-            i_prev = (i - 1) % n_pts
-            n1, n2 = perps[i_prev], perps[i]
-            cos_a = max(-1.0, min(1.0, forwards[i_prev].dot(forwards[i])))
-            cos_half = sqrt(max(0.0, (1.0 + cos_a) * 0.5))
-            bis = n1 + n2
-            if cos_half < 1e-3 or bis.length < 1e-6:
-                back_corners.append(p + n1 * depth)
-            else:
-                back_corners.append(p + bis.normalized() * (depth / cos_half))
+    def ring(self, pos, outer_diameter, inner_diameter, thickness, name, coll):
+        return _make_rosette(tuple(pos), outer_diameter, inner_diameter, thickness,
+                             name, self.colls[coll])
+
+    def prism(self, bottom, top, name, coll, origin=None):
+        mesh = bpy.data.meshes.new(name)
+        bm = bmesh.new()
+        v_bot = [bm.verts.new(tuple(p)) for p in bottom]
+        v_top = [bm.verts.new(tuple(p)) for p in top]
+        bm.verts.ensure_lookup_table()
+        bm.faces.new(list(reversed(v_bot)))
+        bm.faces.new(v_top)
+        for k in range(4):
+            nxt = (k + 1) % 4
+            bm.faces.new([v_bot[k], v_bot[nxt], v_top[nxt], v_top[k]])
+        bm.normal_update()
+        bm.to_mesh(mesh)
+        bm.free()
+        obj = bpy.data.objects.new(name, mesh)
+        self.colls[coll].objects.link(obj)
+        if origin is not None:
+            obj.location = tuple(origin)
+        return obj
+
+    def set_meta(self, handle, key, value):
+        if handle is not None:
+            handle[key] = value
+
+    def parent(self, child, parent_handle):
+        """Emparenta conservando la posición mundo. Calcula la matriz del padre
+        a mano porque `matrix_world` no se refresca hasta el siguiente
+        depsgraph (devolvería la identidad en un objeto recién creado)."""
+        if child is None or parent_handle is None:
+            return
+        from mathutils import Matrix
+        seg_obj = parent_handle
+        if seg_obj.rotation_mode == 'QUATERNION':
+            rot = seg_obj.rotation_quaternion
         else:
-            if i == 0:
-                back_corners.append(p + perps[0] * depth)
-            elif i == n_segs:
-                back_corners.append(p + perps[-1] * depth)
-            else:
-                n1, n2 = perps[i - 1], perps[i]
-                cos_a = max(-1.0, min(1.0, forwards[i - 1].dot(forwards[i])))
-                cos_half = sqrt(max(0.0, (1.0 + cos_a) * 0.5))
-                bis = n1 + n2
-                if cos_half < 1e-3 or bis.length < 1e-6:
-                    back_corners.append(p + n1 * depth)
-                else:
-                    back_corners.append(p + bis.normalized() * (depth / cos_half))
+            rot = seg_obj.rotation_euler.to_quaternion()
+        seg_world = Matrix.Translation(seg_obj.location) @ rot.to_matrix().to_4x4()
+        child.parent = seg_obj
+        child.matrix_parent_inverse = seg_world.inverted()
 
-    # For closed loops, append a wrap-around so front_corners[i+1] works for the last segment
-    if closed:
-        front_corners.append(front_corners[0])
-        back_corners.append(back_corners[0])
+    def finish(self):
+        if self.root is not None:
+            _apply_category_materials(self.root, self.props)
 
-    return P, forwards, perps, seg_lens, front_corners, back_corners
+
+def scaffold_params_from_props(props):
+    """Convierte las propiedades del panel en `ScaffoldParams` del núcleo."""
+    params = ScaffoldParams.from_object(props)
+    params.ladder_positions = [float(s.position) for s in props.ladder_slots]
+    return params
+
+
+def path_points_from_props(props):
+    """Posiciones mundo de los empties de la trayectoria."""
+    return [tuple(o.matrix_world.translation) for o in _path_objects(props)]
 
 
 def generate_scaffold(props, context):
-    """Build the scaffold along the polyline. Return a stats dict."""
-    # Reset mesh caches: previous generation's meshes are about to be removed via
-    # _clear_collection (and become orphans), so any stale references would point to
-    # invalid Blender data.
-    _TUBE_MESH_CACHE.clear()
-    _BOX_MESH_CACHE.clear()
-    P, forwards, perps, seg_lens, front_corners, back_corners = _compute_path_geometry(props)
-    n_segs = len(seg_lens)  # accounts for the closing segment in loop mode
+    """Build the scaffold along the polyline. Return a stats dict.
 
-    floor_count = max(1, props.floor_count)
-    floor_h = max(0.5, props.floor_height)
-    depth = max(0.3, props.scaffold_depth)
-    total_height = floor_count * floor_h
-    total_length = sum(seg_lens)
+    La geometría la calcula `andamios_core.generator.generate_scaffold`; aquí
+    sólo se leen las props/empties y se crean los objetos de Blender."""
+    return _core_generate_scaffold(
+        path_points_from_props(props),
+        scaffold_params_from_props(props),
+        BlenderBuilder(props),
+    )
 
-    # Per-segment bay subdivisions: GENERIC / LAYHER use a catalog of standard lengths
-    # plus a compensation piece at the end; UNIFORM divides evenly by section_length.
-    catalog_key = props.bay_length_catalog
-    if catalog_key == 'UNIFORM':
-        seg_bay_lengths = []
-        for i in range(n_segs):
-            bc = max(1, int(ceil(seg_lens[i] / max(0.1, props.section_length))))
-            bl = seg_lens[i] / bc
-            seg_bay_lengths.append([bl] * bc)
-    else:
-        catalog = _BAY_LENGTH_CATALOGS.get(catalog_key, _BAY_LENGTH_CATALOGS['GENERIC'])
-        seg_bay_lengths = [_bay_lengths_for_segment(seg_lens[i], catalog) for i in range(n_segs)]
 
-    # Build the ordered list of node positions along the path. With non-uniform bay lengths
-    # we interpolate by accumulated distance instead of by index ratio.
-    nodes_front = [front_corners[0]]
-    nodes_back = [back_corners[0]]
-    bay_segment = []
-    is_corner = [True]
-    bay_is_compensation = []  # True if a bay is the leftover compensation piece
-
-    for i in range(n_segs):
-        bay_list = seg_bay_lengths[i]
-        cumulative = 0.0
-        seg_total = sum(bay_list) if bay_list else seg_lens[i]
-        if seg_total <= 1e-6:
-            seg_total = seg_lens[i]
-        # Identify which bay is the compensation: leftover whose length isn't in the catalog
-        comp_idx = None
-        if catalog_key != 'UNIFORM':
-            cat_set = {round(L, 4) for L in _BAY_LENGTH_CATALOGS[catalog_key]}
-            for k, bl in enumerate(bay_list):
-                if round(bl, 4) not in cat_set:
-                    comp_idx = k
-                    break
-        for j, bl in enumerate(bay_list):
-            cumulative += bl
-            bay_is_compensation.append(j == comp_idx)
-            if j < len(bay_list) - 1:
-                t = cumulative / seg_total
-                f_pos = front_corners[i] + (front_corners[i + 1] - front_corners[i]) * t
-                b_pos = back_corners[i] + (back_corners[i + 1] - back_corners[i]) * t
-                nodes_front.append(f_pos)
-                nodes_back.append(b_pos)
-                is_corner.append(False)
-                bay_segment.append(i)
-            else:
-                nodes_front.append(front_corners[i + 1])
-                nodes_back.append(back_corners[i + 1])
-                is_corner.append(True)
-                bay_segment.append(i)
-
-    n_nodes = len(nodes_front)
-    n_bays = n_nodes - 1
-    closed = bool(getattr(props, 'closed_loop', False)) and len(P) >= 3
-    # In closed mode, the last node is a duplicate of node 0 (added via the front_corners
-    # wrap). For pole placement and node-indexed loops we use n_unique_nodes; for bay loops
-    # we keep n_bays unchanged so `nodes_front[i+1]` naturally wraps at the duplicate.
-    n_unique_nodes = n_nodes - 1 if closed else n_nodes
-
-    # ── Terrain Z handling ──────────────────────────────────────────────
-    # When `use_terrain_z` is on, each empty's Z is treated as the terrain elevation at
-    # that point. The scaffold must remain LEVEL (all platforms at the same height), so:
-    #   ref_z = max(p.z for p in P) + jack_height   (highest pole gets the minimum jack)
-    #   per-pole jack length = ref_z - terrain_z[i]
-    # All node Z values are then snapped to ref_z so the rest of the geometry (ledgers,
-    # planks, ladders) generates LEVEL automatically.
-    use_terrain = bool(getattr(props, 'use_terrain_z', False))
-    if use_terrain:
-        ground_max = max(p.z for p in P)
-        ref_z = ground_max + max(0.0, props.jack_height)
-        # Save original Z per node (the actual terrain elevation under each pole)
-        ground_z_front = [n.z for n in nodes_front]
-        ground_z_back = [n.z for n in nodes_back]
-        # Snap all nodes to the level reference so the rest of the generation builds level
-        nodes_front = [Vector((n.x, n.y, ref_z)) for n in nodes_front]
-        nodes_back = [Vector((n.x, n.y, ref_z)) for n in nodes_back]
-    else:
-        ref_z = props.base_z
-        ground_z_front = [ref_z] * n_nodes
-        ground_z_back = [ref_z] * n_nodes
-
-    # Reset and create collections
-    _clear_collection(SCAFFOLD_COLLECTION)
-    root = _ensure_collection(SCAFFOLD_COLLECTION)
-    coll_poles = _ensure_collection("Postes", root)
-    coll_ledgers = _ensure_collection("Travesaños", root)
-    coll_decks = _ensure_collection("Plataformas", root)
-    coll_braces = _ensure_collection("Cruces", root)
-    coll_ladders = _ensure_collection("Escaleras", root)
-    coll_rails = _ensure_collection("Barandillas", root)
-    coll_lids = _ensure_collection("Trampillas", root)
-    coll_ties = _ensure_collection("Anclajes", root)
-    coll_jacks = _ensure_collection("Husillos", root)
-    coll_rosettes = _ensure_collection("Acoples", root)
-
-    stats = {
-        "vertices": len(P),
-        "segments": n_segs,
-        "bays": n_bays,
-        "total_length": total_length,
-        "floor_count": floor_count,
-        "floor_height": floor_h,
-        "depth": depth,
-        "total_height": total_height,
-        "poles": 0,
-        "ledgers": 0,
-        "decks": 0,
-        "braces": 0,
-        "ladders": 0,
-        "rails": 0,
-        "corners": (sum(1 for c in is_corner[:n_unique_nodes] if c)
-                    if closed else sum(1 for c in is_corner if c) - 2),
-        "corner_ledgers": 0,   # transverse ledgers at corners (non-standard length)
-        "corner_planks": 0,    # corner deck pieces (dedicated trapezoidal platform)
-        "decks_unmatched": 0,  # planks whose bay length doesn't fit any catalog deck (±5 mm)
-        "deck_total_weight_kg": 0.0,
-    }
-    deck_mat_pref_local = props.deck_material_pref
-
-    # The pole reaches EXACTLY the top rail rosette (= +1.0 m above the top deck) when
-    # guardrails are on; without guardrails, the pole stops at the top deck. No extra
-    # round-up: the DP / uniform splitting in `_emit_pole_stack` absorbs leftovers into
-    # the last segment so we never overshoot into a phantom piece above the structure.
-    if props.guardrails:
-        pole_top_offset = 1.0
-    else:
-        pole_top_offset = 0.0
-    pole_height = total_height + pole_top_offset
-
-    # Bays that get an internal ladder + trapdoors in their decks.
-    # Two modes: auto (every N bays) or manual (per-ladder slider with snap to nearest bay).
-    ladder_bays = set()
-    if props.add_ladders and n_bays >= 1:
-        if props.use_manual_ladders and len(props.ladder_slots) > 0:
-            # Snap each slider position to the nearest bay center along the polyline
-            bay_center_dists = []
-            cum = 0.0
-            for k in range(n_bays):
-                bay_len_k = (nodes_front[k + 1] - nodes_front[k]).length
-                bay_center_dists.append(cum + bay_len_k * 0.5)
-                cum += bay_len_k
-            total_path = cum if cum > 0 else 1.0
-            for slot in props.ladder_slots:
-                target = max(0.0, min(1.0, slot.position)) * total_path
-                best_idx = min(range(n_bays), key=lambda k: abs(bay_center_dists[k] - target))
-                ladder_bays.add(best_idx)
-        else:
-            every = max(1, props.ladder_every)
-            ladder_bays.update(range(0, n_bays, every))
-
-    # Inclined ladders with a STANDARD length: the user-defined ladder_length determines the
-    # tilt for the given floor_h. Each ladder spans one floor (rise = floor_h, hypotenuse =
-    # ladder_length). Rungs are TRANSVERSE (across the bay, perpendicular to the path).
-    # Trapdoors ZIG-ZAG per floor: a ladder leaning +forward tops at the +fwd half of the bay
-    # (so its trapdoor lands there); the next ladder leans -forward, topping at the -fwd half.
-    # The hinge of each lid sits on the side OPPOSITE the ladder lean (the "support / closing"
-    # edge that the ladder rests against), so the lid opens away from the climber.
-    LADDER_WIDTH = max(0.30, props.ladder_width)
-    HOLE_ALONG = 0.55
-    HOLE_PERP = 0.50
-    LID_OPEN_DEG = max(0.0, props.lid_open_deg)
-    LADDER_GRIP_EXT = 0.0  # rails terminate exactly at the deck edge so the lid can close
-    L_LEN = max(floor_h + 0.05, props.ladder_length)
-    tilt_dx = sqrt(max(0.0001, L_LEN * L_LEN - floor_h * floor_h))  # horizontal span per floor
-
-    def _ladder_dirn(n_idx):
-        """All ladders lean in the same +fwd direction; trapdoors stack vertically.
-        (Kept as a function so a future zig-zag option can override per-floor easily.)"""
-        return 1.0
-
-    # 1) Vertical poles at every node, both rows. Optional jack base under each pole.
-    # If pole_segment_length > 0, the pole is split into standard segments with a sleeve
-    # (slightly larger cylinder) at each splice — matches real construction (Layher poles
-    # come in 0.5 / 1.0 / 2.0 / 3.0 / 4.0 m lengths joined by a manguito).
-    jack_h = max(0.0, props.jack_height)
-    seg_L = max(0.0, props.pole_segment_length)
-    SLEEVE_LEN = 0.18   # length of the sleeve on each splice
-    SLEEVE_DIAM = TUBE_DIAM * 1.15
-
-    pole_catalog_key = props.pole_length_catalog
-
-    def _emit_pole_stack(bot, top, name_root, side_coll):
-        """Generate one pole as a stack of standard-length segments + sleeves.
-
-        Three modes:
-        - UNIFORM (legacy): uses `pole_segment_length` as a single fixed size.
-        - GENERIC / LAYHER: DP combines several standard sizes (0.5/1.0/1.5/2.0/3.0/4.0 m
-          for Layher) so the stack uses real catalog pieces instead of one repeated size.
-
-        Returns list of (z_lo, z_hi, segment_obj) per emitted segment.
-        """
-        out = []
-        height = (top - bot).z
-        if height < 0.05:
-            return out
-        # Determine the segment length sequence
-        if pole_catalog_key == 'UNIFORM':
-            if seg_L < 0.05:
-                obj = _make_tube(bot, top, TUBE_DIAM, name_root, side_coll)
-                out.append((bot.z, top.z, obj))
-                return out
-            n_full = int(height // seg_L)
-            leftover = height - n_full * seg_L
-            if leftover < 0.10 and n_full > 0:
-                seg_lengths_p = [seg_L] * (n_full - 1) + [seg_L + leftover]
-            else:
-                seg_lengths_p = [seg_L] * n_full + ([leftover] if leftover > 0.05 else [])
-        else:
-            catalog = _POLE_LENGTH_CATALOGS.get(pole_catalog_key, _POLE_LENGTH_CATALOGS['GENERIC'])
-            seg_lengths_p = _bay_lengths_for_segment(height, catalog)
-        # Emit segments + sleeves at splices
-        z_cum = bot.z
-        for s_idx, sl in enumerate(seg_lengths_p):
-            seg_bot = Vector((bot.x, bot.y, z_cum))
-            seg_top = Vector((bot.x, bot.y, z_cum + sl))
-            seg_obj = _make_tube(seg_bot, seg_top, TUBE_DIAM, f"{name_root}_s{s_idx}", side_coll)
-            out.append((z_cum, z_cum + sl, seg_obj))
-            z_cum += sl
-            if s_idx < len(seg_lengths_p) - 1:
-                splice_bot = Vector((bot.x, bot.y, z_cum - SLEEVE_LEN * 0.5))
-                splice_top = Vector((bot.x, bot.y, z_cum + SLEEVE_LEN * 0.5))
-                _make_tube(splice_bot, splice_top, SLEEVE_DIAM, f"{name_root}_sleeve{s_idx}", side_coll)
-        return out
-
-    pole_F_segments = {}
-    pole_B_segments = {}
-    for i in range(n_unique_nodes):
-        p = nodes_front[i]
-        bot = p.copy()
-        top = p + Vector((0, 0, pole_height))
-        tag = "C" if is_corner[i] else "_"
-        pole_F_segments[i] = _emit_pole_stack(bot, top, f"Pole_F{tag}_{i:03d}", coll_poles)
-        if use_terrain:
-            j_len = ref_z - ground_z_front[i]
-        else:
-            j_len = jack_h
-        if j_len > 0.001:
-            _make_jack_base(bot, j_len, f"Jack_F{tag}_{i:03d}", coll_jacks)
-        stats["poles"] += 1
-    for i in range(n_unique_nodes):
-        p = nodes_back[i]
-        bot = p.copy()
-        top = p + Vector((0, 0, pole_height))
-        tag = "C" if is_corner[i] else "_"
-        pole_B_segments[i] = _emit_pole_stack(bot, top, f"Pole_B{tag}_{i:03d}", coll_poles)
-        if use_terrain:
-            j_len = ref_z - ground_z_back[i]
-        else:
-            j_len = jack_h
-        if j_len > 0.001:
-            _make_jack_base(bot, j_len, f"Jack_B{tag}_{i:03d}", coll_jacks)
-        stats["poles"] += 1
-
-    def _parent_to_segment(child_obj, segments_list, z_value):
-        """Find the segment whose z-range contains z_value and parent the child to it,
-        preserving its world position. Computes the parent matrix manually from `location`
-        and `rotation_quaternion` because `matrix_world` is not refreshed until the
-        depsgraph re-runs (would return identity for a freshly-created object)."""
-        if child_obj is None:
-            return
-        from mathutils import Matrix
-        for z_lo, z_hi, seg_obj in segments_list:
-            if seg_obj is None:
-                continue
-            if z_lo - 0.001 <= z_value <= z_hi + 0.001:
-                if seg_obj.rotation_mode == 'QUATERNION':
-                    rot = seg_obj.rotation_quaternion
-                else:
-                    rot = seg_obj.rotation_euler.to_quaternion()
-                seg_world = Matrix.Translation(seg_obj.location) @ rot.to_matrix().to_4x4()
-                child_obj.parent = seg_obj
-                child_obj.matrix_parent_inverse = seg_world.inverted()
-                return
-
-    # 2) Per floor: longitudinal ledgers, transverse ledgers, decks, rails, toe boards
-    for f in range(1, floor_count + 1):
-        z = f * floor_h
-        zv = Vector((0, 0, z))
-
-        # Longitudinal ledgers along front and back, per bay
-        for i in range(n_bays):
-            a = nodes_front[i] + zv
-            b = nodes_front[i + 1] + zv
-            _make_tube(a, b, TUBE_DIAM, f"Ledger_F_F{f}_{i:03d}", coll_ledgers)
-            a2 = nodes_back[i] + zv
-            b2 = nodes_back[i + 1] + zv
-            _make_tube(a2, b2, TUBE_DIAM, f"Ledger_B_F{f}_{i:03d}", coll_ledgers)
-            stats["ledgers"] += 2
-
-        # Transverse ledgers at every node (front to back). At interior corners, the back
-        # node sits at the bisector offset, so the transverse length is depth/cos(α/2)
-        # instead of `depth` — a non-standard piece tagged `Ledger_TC_` for the BOM.
-        for i in range(n_unique_nodes):
-            a = nodes_front[i] + zv
-            b = nodes_back[i] + zv
-            # In closed mode, EVERY polyline vertex is an interior corner; in open mode,
-            # only the ones strictly inside the polyline (not the two endpoints).
-            if closed:
-                is_interior_corner = is_corner[i]
-            else:
-                is_interior_corner = is_corner[i] and 0 < i < n_nodes - 1
-            tag = "TC" if is_interior_corner else "T"
-            _make_tube(a, b, TUBE_DIAM, f"Ledger_{tag}_F{f}_{i:03d}", coll_ledgers)
-            stats["ledgers"] += 1
-            if is_interior_corner:
-                stats["corner_ledgers"] = stats.get("corner_ledgers", 0) + 1
-
-        # Decks per bay — solid, or pierced with a trapdoor when the bay carries an internal ladder
-        if props.add_decks:
-            for i in range(n_bays):
-                seg = bay_segment[i]
-                fwd = forwards[seg]
-                prp = perps[seg]
-                yaw = atan2(fwd.y, fwd.x)
-                bay_len = (nodes_front[i + 1] - nodes_front[i]).length
-                bay_center = (nodes_front[i] + nodes_front[i + 1]) * 0.5 + prp * (depth * 0.5)
-                bay_center.z = ref_z + z + TUBE_DIAM * 0.5 + PLANK_THICKNESS * 0.5
-
-                if i in ladder_bays:
-                    # Trapdoor for floor f is the top of ladder index (f-1).
-                    # Zig-zag: dirn alternates per floor, putting the hole at +fwd or -fwd
-                    # half of the bay. Hinge is on the OPPOSITE side from the ladder's lean
-                    # (the "closing/support edge" the ladder top rests against), so the lid
-                    # opens away from the climber.
-                    dirn = _ladder_dirn(f - 1)
-                    h_a = min(HOLE_ALONG, max(0.3, bay_len * 0.5 - 0.1))
-                    h_p = min(HOLE_PERP, max(0.3, depth - 0.2))
-                    # Ladder top rests at the FREE edge of the hole (= dirn*tilt_dx/2).
-                    # Hinge is OPPOSITE the lean direction so the lid opens away from the
-                    # climber. Hole spans from free edge (top_x) BACK toward the hinge by h_a.
-                    free_edge_x = dirn * (tilt_dx * 0.5)
-                    hinge_local_x = free_edge_x - dirn * h_a
-                    hole_cx = (free_edge_x + hinge_local_x) * 0.5  # = dirn*(tilt_dx-h_a)/2
-                    hole_cy = 0.0
-                    xL, xR = -bay_len * 0.5, bay_len * 0.5
-                    yL, yR = -depth * 0.5, depth * 0.5
-                    hxL, hxR = hole_cx - h_a * 0.5, hole_cx + h_a * 0.5
-                    hyL, hyR = hole_cy - h_p * 0.5, hole_cy + h_p * 0.5
-                    # Standardised planks: split a plank into two forward-segments only if
-                    # its perp range overlaps the hole's perp range; otherwise full plank.
-                    n_planks = max(1, props.deck_planks_count)
-                    plank_w = max(0.05, props.deck_plank_width)
-                    half_total = n_planks * plank_w * 0.5
-                    half_depth = depth * 0.5
-                    for k in range(n_planks):
-                        plank_perp = -half_total + (k + 0.5) * plank_w
-                        py_min = plank_perp - plank_w * 0.5
-                        py_max = plank_perp + plank_w * 0.5
-                        if py_min < -half_depth - 1e-6 or py_max > half_depth + 1e-6:
-                            continue
-                        overlaps_hole = (py_min < hyR and py_max > hyL)
-                        deck_z = ref_z + z + TUBE_DIAM * 0.5 + PLANK_THICKNESS * 0.5
-                        if overlaps_hole:
-                            for tag, x_min, x_max in (("a", xL, hxL), ("b", hxR, xR)):
-                                seg_len = x_max - x_min
-                                if seg_len <= 0.05:
-                                    continue
-                                seg_cx = (x_min + x_max) * 0.5
-                                seg_c = bay_center + fwd * seg_cx + prp * plank_perp
-                                seg_c.z = deck_z
-                                _make_box(
-                                    seg_c,
-                                    (seg_len - 0.005, plank_w - 0.005, PLANK_THICKNESS),
-                                    f"Deck_F{f}_{i:03d}_p{k}{tag}",
-                                    coll_decks,
-                                    rotation_z=yaw,
-                                )
-                                stats["decks"] += 1
-                        else:
-                            plank_c = bay_center + prp * plank_perp
-                            plank_c.z = deck_z
-                            _make_box(
-                                plank_c,
-                                (max(0.1, bay_len - 0.01), plank_w - 0.005, PLANK_THICKNESS),
-                                f"Deck_F{f}_{i:03d}_p{k}",
-                                coll_decks,
-                                rotation_z=yaw,
-                            )
-                            stats["decks"] += 1
-                    # Hinge sits OPPOSITE the lean: for dirn=+1 the hinge is on the -fwd
-                    # side of the hole, for dirn=-1 on the +fwd side. The lid extends from
-                    # the hinge in +dirn*fwd direction when closed and lifts up opening in
-                    # -dirn*fwd direction (= opposite to ladder lean) — matching the safety
-                    # rule the user described.
-                    hinge_world = bay_center + fwd * hinge_local_x
-                    hinge_world.z = ref_z + z + PLANK_THICKNESS
-                    away = fwd.copy() * dirn
-                    lid_obj = _make_trapdoor_lid(
-                        hinge_world=hinge_world,
-                        hinge_dir_xy=prp,
-                        away_dir_xy=away,
-                        length=h_p,
-                        width=h_a,
-                        thickness=PLANK_THICKNESS,
-                        open_angle_rad=radians(LID_OPEN_DEG),
-                        name=f"Lid_F{f}_{i:03d}",
-                        coll=coll_lids,
-                    )
-                    # Catalog binding for the lid: the trapdoor deck variant from the
-                    # catalog matches a real Layher/PERI/ULMA Trapdoor_AluLVL piece.
-                    if lid_obj is not None:
-                        td_id, _, _, td_exact = _find_matching_deck(
-                            bay_len, 0.61, 'ALU_LVL')
-                        # Force-search a Trapdoor_* variant that matches bay_len
-                        for did, sp in _RINGLOCK_DECK_CATALOG.items():
-                            if "Trapdoor" in did and abs(sp["nominal_length"] - bay_len) < 0.05:
-                                td_id, td_exact = did, True
-                                break
-                        if td_id is not None:
-                            lid_obj["andamio_deck_id"] = td_id
-                            lid_obj["andamio_deck_role"] = "trapdoor_lid"
-                    _make_hinge_marker(
-                        hinge_world=hinge_world,
-                        hinge_axis_xy=prp,
-                        lid_length=h_p,
-                        name=f"Hinge_F{f}_{i:03d}",
-                        coll=coll_lids,
-                    )
-                    _make_lid_handle(
-                        hinge_world=hinge_world,
-                        hinge_dir_xy=prp,
-                        away_dir_xy=away,
-                        lid_length=h_p,
-                        lid_width=h_a,
-                        open_angle_rad=radians(LID_OPEN_DEG),
-                        name=f"LidHandle_F{f}_{i:03d}",
-                        coll=coll_lids,
-                    )
-                else:
-                    # Solid decking — N standardised planks placed side-by-side in perp.
-                    # Planks that don't fit within `depth` are skipped (so the user sees how
-                    # many fit for the chosen scaffold_depth).
-                    n_planks = max(1, props.deck_planks_count)
-                    plank_w = max(0.05, props.deck_plank_width)
-                    half_total = n_planks * plank_w * 0.5
-                    half_depth = depth * 0.5
-                    for k in range(n_planks):
-                        plank_perp = -half_total + (k + 0.5) * plank_w
-                        # Skip if plank exceeds the bay's perp range
-                        if (plank_perp - plank_w * 0.5) < -half_depth - 1e-6 \
-                           or (plank_perp + plank_w * 0.5) > half_depth + 1e-6:
-                            continue
-                        plank_center = bay_center + prp * plank_perp
-                        plank_center.z = ref_z + z + TUBE_DIAM * 0.5 + PLANK_THICKNESS * 0.5
-                        plank_obj = _make_box(
-                            plank_center,
-                            (max(0.1, bay_len - 0.01), plank_w - 0.005, PLANK_THICKNESS),
-                            f"Deck_F{f}_{i:03d}_p{k}",
-                            coll_decks,
-                            rotation_z=yaw,
-                        )
-                        # Catalog binding (Fase 2): each solid plank gets a Ringlock EU
-                        # catalog deck_id that best matches its (length, width, material).
-                        deck_id, len_err_mm, w_err_mm, exact = _find_matching_deck(
-                            bay_len, plank_w, deck_mat_pref_local)
-                        if plank_obj is not None and deck_id is not None:
-                            plank_obj["andamio_deck_id"] = deck_id
-                            plank_obj["andamio_deck_len_err_mm"] = len_err_mm
-                            plank_obj["andamio_deck_w_err_mm"] = w_err_mm
-                            plank_obj["andamio_deck_exact_match"] = exact
-                            sp = _deck_spec(deck_id)
-                            if sp is not None:
-                                stats["deck_total_weight_kg"] += sp["self_weight_kg"]
-                            if not exact:
-                                stats["decks_unmatched"] += 1
-                        stats["decks"] += 1
-
-            # Corner planks — dedicated piece at each interior vertex, equivalent to the
-            # manufacturer's "corner platform" (Layher Allround has these as catalog parts).
-            # Single quadrilateral (A, B, C, D) sat on top of the transverse ledger.
-            if props.add_corner_planks:
-                # In closed loop, all vertices are interior corners; in open mode skip endpoints.
-                k_range = range(0, n_unique_nodes) if closed else range(1, n_nodes - 1)
-                for k in k_range:
-                    if not is_corner[k]:
-                        continue
-                    seg_in = bay_segment[(k - 1) % n_bays] if closed else bay_segment[k - 1]
-                    seg_out = bay_segment[k % n_bays] if closed else bay_segment[k]
-                    if seg_in == seg_out:
-                        continue
-                    A = nodes_front[k]
-                    B = A + perps[seg_in] * depth
-                    C = nodes_back[k]
-                    D = A + perps[seg_out] * depth
-                    # Sit on top of the ledger (small offset above the deck z so the plank
-                    # rests on the transverse ledger instead of intersecting it)
-                    _make_quad_plank(
-                        [A, B, C, D],
-                        f"Corner_Plank_F{f}_{k:03d}",
-                        coll_decks,
-                        PLANK_THICKNESS,
-                        z_top=ref_z + z + PLANK_THICKNESS + 0.005,
-                    )
-                    stats["decks"] += 1
-                    stats["corner_planks"] += 1
-
-        # Guardrails (top + mid) and toe boards
-        if props.guardrails:
-            for rail_h, tag in ((0.5, "mid"), (1.0, "top")):
-                rz = Vector((0, 0, rail_h))
-                for i in range(n_bays):
-                    a = nodes_front[i] + zv + rz
-                    b = nodes_front[i + 1] + zv + rz
-                    _make_tube(a, b, TUBE_DIAM * 0.85, f"Rail_F_{tag}_F{f}_{i:03d}", coll_rails)
-                    a2 = nodes_back[i] + zv + rz
-                    b2 = nodes_back[i + 1] + zv + rz
-                    _make_tube(a2, b2, TUBE_DIAM * 0.85, f"Rail_B_{tag}_F{f}_{i:03d}", coll_rails)
-                    stats["rails"] += 2
-            for i in range(n_bays):
-                seg = bay_segment[i]
-                fwd = forwards[seg]
-                yaw = atan2(fwd.y, fwd.x)
-                bay_len = (nodes_front[i + 1] - nodes_front[i]).length
-                # Toeboards extend the FULL bay length so adjacent bays meet exactly at the
-                # poles (no 5 cm gap at the corner). Standardised piece length stays = bay_len.
-                cf = (nodes_front[i] + nodes_front[i + 1]) * 0.5 + zv + Vector((0, 0, TOEBOARD_HEIGHT * 0.5 + PLANK_THICKNESS))
-                _make_box(
-                    cf,
-                    (max(0.1, bay_len), 0.025, TOEBOARD_HEIGHT),
-                    f"Toe_F_F{f}_{i:03d}",
-                    coll_rails,
-                    rotation_z=yaw,
-                )
-                # Back toeboard length matches the back row's actual segment length, which at
-                # interior corners may be slightly different from bay_len (bisector offset).
-                back_len = (nodes_back[i + 1] - nodes_back[i]).length
-                cb = (nodes_back[i] + nodes_back[i + 1]) * 0.5 + zv + Vector((0, 0, TOEBOARD_HEIGHT * 0.5 + PLANK_THICKNESS))
-                # Re-derive yaw for the back toeboard so it rotates along the back-row chord
-                back_dir = (nodes_back[i + 1] - nodes_back[i])
-                back_yaw = atan2(back_dir.y, back_dir.x) if back_dir.length > 1e-6 else yaw
-                _make_box(
-                    cb,
-                    (max(0.1, back_len), 0.025, TOEBOARD_HEIGHT),
-                    f"Toe_B_F{f}_{i:03d}",
-                    coll_rails,
-                    rotation_z=back_yaw,
-                )
-                stats["rails"] += 2
-
-            # End-cap rails AND toeboard at the open ends of the polyline. Closed loops
-            # have no endpoints to close, so this is skipped there.
-            if props.guardrails and not closed:
-                for end_idx in (0, n_nodes - 1):
-                    # Top + mid transverse rails
-                    for rail_h, tag in ((0.5, "mid"), (1.0, "top")):
-                        rz = Vector((0, 0, rail_h))
-                        a = nodes_front[end_idx] + zv + rz
-                        b = nodes_back[end_idx] + zv + rz
-                        _make_tube(a, b, TUBE_DIAM * 0.85, f"Rail_E_{tag}_F{f}_{end_idx:03d}", coll_rails)
-                        stats["rails"] += 1
-                    # Transverse toeboard at the open end
-                    fp = nodes_front[end_idx] + zv
-                    bp = nodes_back[end_idx] + zv
-                    end_dir = (bp - fp)
-                    end_len = end_dir.length
-                    if end_len > 0.05:
-                        end_yaw = atan2(end_dir.y, end_dir.x)
-                        center_t = (fp + bp) * 0.5 + Vector((0, 0, TOEBOARD_HEIGHT * 0.5 + PLANK_THICKNESS))
-                        _make_box(
-                            center_t,
-                            (max(0.1, end_len), 0.025, TOEBOARD_HEIGHT),
-                            f"Toe_E_F{f}_{end_idx:03d}",
-                            coll_rails,
-                            rotation_z=end_yaw,
-                        )
-                        stats["rails"] += 1
-
-            # Corner toeboard wedge: at each interior polyline vertex, add a small toeboard
-            # piece centred at back_corner_k along the bisector to bridge the kink between
-            # the two adjacent back-row toeboards.
-            # End-cap pieces for top + mid rails at corners: short tubes that bridge the
-            # angle change between adjacent segments' rails (otherwise the rails meet at
-            # an unfinished L-joint at each corner pole).
-            corner_range_rails = range(0, n_unique_nodes) if closed else range(1, n_nodes - 1)
-            for k in corner_range_rails:
-                if not is_corner[k]:
-                    continue
-                seg_in = bay_segment[(k - 1) % n_bays] if closed else bay_segment[k - 1]
-                seg_out = bay_segment[k % n_bays] if closed else bay_segment[k]
-                if seg_in == seg_out:
-                    continue
-                bis = perps[seg_in] + perps[seg_out]
-                if bis.length < 1e-6:
-                    continue
-                bis = bis.normalized()
-                for rail_h, tag in ((0.5, "mid"), (1.0, "top")):
-                    rz = Vector((0, 0, rail_h))
-                    # Front rail caps: at the polyline vertex (front_corner = nodes_front[k])
-                    cf_pos = nodes_front[k] + zv + rz
-                    f_dir = (forwards[seg_in] + forwards[seg_out])
-                    if f_dir.length > 1e-6:
-                        f_dir = f_dir.normalized()
-                        a = cf_pos - f_dir * 0.10
-                        b = cf_pos + f_dir * 0.10
-                        _make_tube(a, b, TUBE_DIAM * 0.85, f"Rail_C_{tag}_F{f}_{k:03d}_F", coll_rails)
-                        stats["rails"] += 1
-                    # Back rail caps along the bisector at back_corner_k
-                    cb_pos = nodes_back[k] + zv + rz
-                    a2 = cb_pos - bis * 0.10
-                    b2 = cb_pos + bis * 0.10
-                    _make_tube(a2, b2, TUBE_DIAM * 0.85, f"Rail_C_{tag}_F{f}_{k:03d}_B", coll_rails)
-                    stats["rails"] += 1
-
-            wedge_range = range(0, n_unique_nodes) if closed else range(1, n_nodes - 1)
-            for k in wedge_range:
-                if not is_corner[k]:
-                    continue
-                seg_in = bay_segment[(k - 1) % n_bays] if closed else bay_segment[k - 1]
-                seg_out = bay_segment[k % n_bays] if closed else bay_segment[k]
-                if seg_in == seg_out:
-                    continue
-                bis = perps[seg_in] + perps[seg_out]
-                if bis.length < 1e-6:
-                    continue
-                bis = bis.normalized()
-                bc_pos = nodes_back[k] + zv + Vector((0, 0, TOEBOARD_HEIGHT * 0.5 + PLANK_THICKNESS))
-                bis_yaw = atan2(bis.y, bis.x)
-                _make_box(
-                    bc_pos,
-                    (0.18, 0.025, TOEBOARD_HEIGHT),
-                    f"Toe_C_F{f}_{k:03d}",
-                    coll_rails,
-                    rotation_z=bis_yaw,
-                )
-                stats["rails"] += 1
-
-    # 3) Diagonal braces — alternating bays per floor (i+f even). Distribution between
-    # front and back rows depends on `brace_pattern`. Skip ladder + compensation bays.
-    HEAD_LEN = 0.06
-    HEAD_DIAM = TUBE_DIAM * 1.20
-
-    def _emit_brace(a, b, name_prefix):
-        _make_tube(a, b, TUBE_DIAM * 0.85, name_prefix, coll_braces)
-        axis = b - a
-        if axis.length > 1e-6:
-            axis_n = axis.normalized()
-            a_head = a + axis_n * (HEAD_LEN * 0.5)
-            b_head = b - axis_n * (HEAD_LEN * 0.5)
-            _make_tube(a - axis_n * 0.005, a_head, HEAD_DIAM, f"{name_prefix}_capA", coll_braces)
-            _make_tube(b_head, b + axis_n * 0.005, HEAD_DIAM, f"{name_prefix}_capB", coll_braces)
-
-    # Subdivisión de la cruce en sub-tramos zigzag entre rosetas intermedias.
-    # subdivs=1 → cruce esquina a esquina (default). subdivs=2/4 → patrón N
-    # alternando dirección up-right / up-left para formar red triangulada.
-    _SUBDIVS_MAP = {'NONE': 1, 'HALF': 2, 'QUARTER': 4}
-    subdivs = _SUBDIVS_MAP.get(getattr(props, 'brace_subdivision', 'NONE'), 1)
-
-    def _emit_brace_set(node_a, node_b, base_z, name_prefix):
-        """Genera 1 (subdivs=1) o N sub-cruces zigzag entre `node_a` (poste
-        izquierdo) y `node_b` (poste derecho), de `base_z` a `base_z+floor_h`.
-
-        Patrón N: el sub-tramo k va de (lado_alt, z_k) → (lado_alt+1, z_{k+1})
-        con `lado_alt` alternando A↔B en cada paso. Forma una zigzag
-        triangulada estructuralmente equivalente a la cruz completa.
-        """
-        if subdivs <= 1:
-            a = node_a + Vector((0, 0, base_z))
-            b = node_b + Vector((0, 0, base_z + floor_h))
-            _emit_brace(a, b, name_prefix)
-            return 1
-        step = floor_h / subdivs
-        n_emitted = 0
-        for k in range(subdivs):
-            z_low = base_z + k * step
-            z_hi = base_z + (k + 1) * step
-            # Alternar dirección: par → up-right, impar → up-left
-            if k % 2 == 0:
-                a = node_a + Vector((0, 0, z_low))
-                b = node_b + Vector((0, 0, z_hi))
-            else:
-                a = node_b + Vector((0, 0, z_low))
-                b = node_a + Vector((0, 0, z_hi))
-            _emit_brace(a, b, f"{name_prefix}s{k}")
-            n_emitted += 1
-        return n_emitted
-
-    if props.add_braces:
-        pattern = props.brace_pattern
-        for f in range(floor_count):
-            base_z = f * floor_h
-            for i in range(n_bays):
-                if (i + f) % 2 != 0:
-                    continue
-                if i in ladder_bays:
-                    continue
-                if i < len(bay_is_compensation) and bay_is_compensation[i]:
-                    continue
-                # Decide which face(s) get the diagonal based on the pattern
-                if pattern == 'FRONT':
-                    do_front, do_back = True, False
-                elif pattern == 'BACK':
-                    do_front, do_back = False, True
-                elif pattern == 'BOTH':
-                    do_front, do_back = True, True
-                elif pattern == 'ALT':
-                    parity4 = (i + f) % 4
-                    do_front = (parity4 == 0)
-                    do_back = (parity4 == 2)
-                else:
-                    do_front, do_back = True, False
-                if do_front:
-                    n = _emit_brace_set(
-                        nodes_front[i], nodes_front[i + 1],
-                        base_z, f"Brace_F{f}_{i:03d}_F",
-                    )
-                    stats["braces"] += n
-                if do_back:
-                    n = _emit_brace_set(
-                        nodes_back[i], nodes_back[i + 1],
-                        base_z, f"Brace_F{f}_{i:03d}_B",
-                    )
-                    stats["braces"] += n
-
-    # 3b) Horizontal in-plane diagonals (rigidizadores). They lie flat at floor level
-    # going from one corner of a bay to the diagonally-opposite corner, bracing the deck
-    # plane against racking. Configurable cadence per-floor and per-bay.
-    if props.add_horizontal_braces:
-        h_every_f = max(1, props.h_brace_every_floors)
-        h_every_b = max(1, props.h_brace_every_bays)
-        for f in range(1, floor_count + 1):
-            if (f - 1) % h_every_f != 0:
-                continue
-            zv_h = Vector((0, 0, f * floor_h))
-            for i in range(n_bays):
-                if i % h_every_b != 0:
-                    continue
-                if i in ladder_bays:
-                    continue
-                if i < len(bay_is_compensation) and bay_is_compensation[i]:
-                    continue
-                a = nodes_front[i] + zv_h
-                b = nodes_back[i + 1] + zv_h
-                _make_tube(a, b, TUBE_DIAM * 0.85, f"HBrace_F{f}_{i:03d}", coll_braces)
-                stats["braces"] += 1
-
-    # 4) Inclined ladders — one per floor, tilted LADDER_TILT_DEG° in the +forward direction.
-    # Rungs are TRANSVERSE (perpendicular to the path) because the rails are separated along
-    # the perp direction. The ladder TOP reaches the -fwd edge of the trapdoor at each floor.
-    if ladder_bays:
-        rungs_per_floor = max(2, int(round(floor_h / 0.28)))
-        for i in sorted(ladder_bays):
-            seg = bay_segment[i]
-            fwd = forwards[seg]
-            prp = perps[seg]
-            center_xy = (nodes_front[i] + nodes_front[i + 1]) * 0.5 + prp * (depth * 0.5)
-            for f_idx in range(floor_count):
-                d = _ladder_dirn(f_idx)
-                bot_xy = center_xy - fwd * (d * tilt_dx * 0.5)
-                top_xy = center_xy + fwd * (d * tilt_dx * 0.5)
-                # First ladder rests on the actual terrain (not the level base of the
-                # scaffold) so the worker steps off onto the ground, not a phantom Z.
-                # Higher-floor ladders rest on the deck below at the level reference.
-                if f_idx == 0 and use_terrain:
-                    if closed:
-                        i_n = (i + 1) % n_unique_nodes
-                    else:
-                        i_n = min(i + 1, len(ground_z_front) - 1)
-                    z_bot = (ground_z_front[i] + ground_z_front[i_n]) * 0.5
-                else:
-                    z_bot = ref_z + f_idx * floor_h
-                z_top = ref_z + (f_idx + 1) * floor_h
-                base = Vector((bot_xy.x, bot_xy.y, z_bot))
-                top = Vector((top_xy.x, top_xy.y, z_top))
-                # Extend the rails LADDER_GRIP_EXT past the deck along the rise so the
-                # rails reach above the trapdoor edge for the climber to grab.
-                rise = (top - base)
-                top = top + rise.normalized() * LADDER_GRIP_EXT
-                _ladder(
-                    base, top,
-                    width=LADDER_WIDTH,
-                    rung_count=rungs_per_floor,
-                    name=f"Ladder_{i:03d}_F{f_idx}",
-                    coll=coll_ladders,
-                    side_axis=prp,
-                )
-                # Foot plate under the ladder base on the floor below (visual support)
-                foot_z = z_bot + 0.01
-                foot_center = Vector((bot_xy.x, bot_xy.y, foot_z))
-                _make_box(
-                    foot_center,
-                    (0.20, 0.20, 0.02),
-                    f"Ladder_{i:03d}_F{f_idx}_foot",
-                    coll_ladders,
-                )
-                stats["ladders"] += 1
-
-    # 4b) Rosettes welded every `rosette_pitch` (default 0.5 m) along the FULL pole height.
-    # Layher Allround real poles carry one rosette every 0.5 m regardless of which
-    # structural element attaches there. This guarantees that any horizontal (ledger,
-    # rail, brace) at any 0.5 m increment finds an anchor — modular for any config.
-    # Each rosette is parented to the pole segment containing its Z so the assembly
-    # behaves as discrete pieces.
-    if props.add_rosettes:
-        ROSETTE_DIAM = 0.13
-        ROSETTE_INNER = TUBE_DIAM   # hole matches pole diameter so it visually wraps
-        ROSETTE_THK = 0.010
-        ROSETTE_PITCH = max(0.05, props.rosette_pitch)
-        # Build the list of Z heights at which to weld rosettes (from ref_z up to pole top).
-        pole_top_z = ref_z + pole_height
-        rosette_zs = []
-        z_step = 0.0
-        # Round pole_top to avoid float drift losing the last increment
-        while ref_z + z_step <= pole_top_z + 1e-3:
-            rosette_zs.append(ref_z + z_step)
-            z_step += ROSETTE_PITCH
-        for z_at in rosette_zs:
-            z_off_cm = round((z_at - ref_z) * 100)
-            for i in range(n_unique_nodes):
-                p = nodes_front[i]
-                pos = Vector((p.x, p.y, z_at))
-                rose = _make_rosette(pos, ROSETTE_DIAM, ROSETTE_INNER, ROSETTE_THK,
-                                     f"Rose_F_Z{z_off_cm:04d}_{i:03d}", coll_rosettes)
-                _parent_to_segment(rose, pole_F_segments.get(i, []), z_at)
-            for i in range(n_unique_nodes):
-                p = nodes_back[i]
-                pos = Vector((p.x, p.y, z_at))
-                rose = _make_rosette(pos, ROSETTE_DIAM, ROSETTE_INNER, ROSETTE_THK,
-                                     f"Rose_B_Z{z_off_cm:04d}_{i:03d}", coll_rosettes)
-                _parent_to_segment(rose, pole_B_segments.get(i, []), z_at)
-
-    # 5) Façade ties — small tubes from each front pole pointing inward (-perp) toward the
-    # building, every N bays × every M floors. Required by EN 12810 to stabilise the scaffold.
-    if props.add_ties:
-        every_b = max(1, props.tie_every_bays)
-        every_m = max(1, props.tie_every_floors)
-        tie_len = max(0.05, props.tie_length)
-        # Use polyline-vertex nodes preferentially (every corner gets a tie); also stride
-        # through the rest of the front nodes by every_b.
-        tie_node_indices = set(range(0, n_unique_nodes, every_b))
-        tie_node_indices.update(k for k, c in enumerate(is_corner[:n_unique_nodes]) if c)
-        for i in sorted(tie_node_indices):
-            seg = bay_segment[min(i, n_bays - 1)]
-            prp = perps[seg]
-            for f in range(every_m, floor_count + 1, every_m):
-                front_anchor = nodes_front[i].copy()
-                front_anchor.z = ref_z + f * floor_h
-                wall_point = front_anchor - prp * tie_len
-                _make_tube(front_anchor, wall_point, TUBE_DIAM * 0.7, f"Tie_F{f}_{i:03d}", coll_ties)
-
-    # 6) Apply per-category viewport colours so each component type is distinguishable
-    _apply_category_materials(root, props)
-
-    return stats
 
 
 def _audit_decks_in_scene():

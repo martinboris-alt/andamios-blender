@@ -13,6 +13,9 @@ Estructura del zip:
         ├── __init__.py
         ├── model.py
         └── ...
+    └── andamios_core/
+        ├── generator.py
+        └── ...
 
 Instalación en Blender:
     Edit → Preferences → Add-ons → Install… → selecciona andamios.zip
@@ -61,6 +64,13 @@ def build():
     copy_calc(
         os.path.join(ROOT, "calc"),
         os.path.join(ADDON_DIR, "calc"),
+    )
+
+    # andamios_core/ → andamios/andamios_core/ (núcleo geométrico compartido
+    # con la app de escritorio; el add-on lo importa)
+    copy_calc(
+        os.path.join(ROOT, "andamios_core"),
+        os.path.join(ADDON_DIR, "andamios_core"),
     )
 
     # Crear el zip: los paths dentro deben empezar con "andamios/"
