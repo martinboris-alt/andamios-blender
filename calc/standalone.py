@@ -16,7 +16,7 @@ from typing import Mapping, Optional, Sequence
 DEFAULT_OPTIONS = {
     "apply_service": True,
     "service_class": "Q3",
-    "deck_width": 0.732,
+    "deck_width": 0.61,
     "apply_wind": True,
     "wind_zone": "A",
     "wind_terrain": "II",

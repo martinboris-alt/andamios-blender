@@ -37,3 +37,8 @@ tutorial/build_promo.py
 # Logs / outputs locales
 *.log
 /tmp/
+
+# App de escritorio: builds y pruebas locales
+/build/
+/dist/
+/_smoke/
