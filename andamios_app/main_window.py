@@ -122,7 +122,6 @@ class PointsPanel(QtWidgets.QWidget):
             "<b>izquierda</b> del sentido de avance: recorre la fachada en "
             "sentido horario (visto desde arriba) para dejarlo por fuera.")
         help_.setWordWrap(True)
-        help_.setStyleSheet("color:#444")
         lay.addWidget(help_)
         self.table = QtWidgets.QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["X", "Y", "Z"])
@@ -371,7 +370,7 @@ class MainWindow(QtWidgets.QMainWindow):
         ll.addWidget(split, 1)
         self.summary = QtWidgets.QLabel()
         self.summary.setWordWrap(True)
-        self.summary.setStyleSheet("color:#333; padding:4px; background:#eef2f6")
+        self.summary.setStyleSheet("padding:4px")
         ll.addWidget(self.summary)
 
         dl = QtWidgets.QDockWidget("Andamio", self)

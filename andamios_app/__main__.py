@@ -29,6 +29,8 @@ def main(argv=None):
     from .main_window import MainWindow
     w = MainWindow()
     w.show()
+    if "--selftest" in argv:
+        return _selftest(app, w, argv[argv.index("--selftest") + 1])
     for path in argv[1:]:
         if path.startswith("-"):
             continue
@@ -39,6 +41,39 @@ def main(argv=None):
         else:
             w._import_file(path, "auto")
     return app.exec()
+
+
+def _selftest(app, w, out_dir):
+    """Comprobación del ejecutable empaquetado: importa el edificio de
+    ejemplo, genera, calcula, guarda captura + log en `out_dir` y sale."""
+    import traceback
+    os.makedirs(out_dir, exist_ok=True)
+    log = os.path.join(out_dir, "selftest.log")
+    try:
+        base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        samples = os.path.join(base, "samples")
+        from . import importers
+        from calc.standalone import run_analysis
+        w._import_file(os.path.join(samples, "edificio_L.step"), "auto", record=False)
+        pts, _ = importers.simplify_closed(
+            importers.load_path(os.path.join(samples, "trayectoria_L.csv"))[0])
+        w.points_panel.set_points(pts)
+        w._regen_timer.stop()
+        w.generate()
+        res = run_analysis(w.parts, w.calc_panel.form.values())
+        w._on_analysis_done(res)
+        app.processEvents()
+        w.grab().save(os.path.join(out_dir, "selftest.png"))
+        msg = (f"OK piezas={len(w.parts)} estado={res['status']['title']} "
+               f"util={float(res['status']['worst']):.2f} gl={w._gl_renderer()}")
+        code = 0
+    except Exception:  # noqa: BLE001
+        msg, code = "ERROR\n" + traceback.format_exc(), 1
+    with open(log, "w", encoding="utf-8") as f:
+        f.write(msg + "\n")
+    w._dirty = False
+    w.close()
+    return code
 
 
 if __name__ == "__main__":

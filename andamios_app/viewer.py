@@ -133,6 +133,11 @@ class ScaffoldViewer:
 
     # ---------------------------------------------------------------- andamio
     def set_scaffold(self, parts) -> None:
+        if self._util_on:
+            try:
+                self.plotter.remove_scalar_bar()
+            except Exception:  # noqa: BLE001
+                pass
         for a in self._scaffold_actors.values():
             self.plotter.remove_actor(a, render=False)
         self._scaffold_actors = {}
@@ -207,10 +212,6 @@ class ScaffoldViewer:
 
     def clear_utilization(self) -> None:
         if self._util_on:
-            try:
-                self.plotter.remove_scalar_bar()
-            except Exception:
-                pass
             self.set_scaffold(self._parts)
 
     def focus_point(self, xyz, distance: float = 6.0) -> None:

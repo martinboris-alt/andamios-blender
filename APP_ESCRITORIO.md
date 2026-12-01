@@ -68,7 +68,12 @@ En Linux con NVIDIA PRIME se activa el render offload automáticamente para el p
 .venv/Scripts/pyinstaller packaging/andamios.spec --noconfirm     # → dist/Andamios/
 ```
 
-Pendiente (fase 2): instalador Inno Setup (Windows), AppImage/.deb (Linux) y GitHub Action.
+Probado en Windows 10: la carpeta `dist/Andamios` ocupa ~750 MB (Qt + VTK + OpenCASCADE) y
+`Andamios.exe --selftest <carpeta>` importa el edificio de ejemplo, genera, calcula y guarda una
+captura (`selftest.png`) y un log (`selftest.log`).
+
+Pendiente (fase 2): instalador Inno Setup (Windows), AppImage/.deb (Linux, sin probar aún) y
+GitHub Action.
 
 ## Pendiente / fase 2
 

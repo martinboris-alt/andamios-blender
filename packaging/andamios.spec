@@ -22,7 +22,7 @@ a = Analysis(
     pathex=[ROOT],
     datas=datas,
     hiddenimports=hidden,
-    excludes=["bpy", "mathutils", "bmesh", "tkinter", "matplotlib", "IPython", "pytest"],
+    excludes=["bpy", "mathutils", "bmesh", "tkinter", "IPython", "pytest"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)
