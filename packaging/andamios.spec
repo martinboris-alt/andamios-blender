@@ -15,7 +15,8 @@ hidden = (
     + ["pyvistaqt", "scipy.sparse.linalg"]
 )
 datas = collect_data_files("pyvista") + collect_data_files("trimesh")
-datas += [(os.path.join(ROOT, "samples"), "samples")]
+datas += [(os.path.join(ROOT, "samples"), "samples"),
+          (os.path.join(ROOT, "andamios_app", "resources"), os.path.join("andamios_app", "resources"))]
 
 a = Analysis(
     [os.path.join(ROOT, "packaging", "launcher.py")],
@@ -31,6 +32,6 @@ exe = EXE(
     exclude_binaries=True,
     name="Andamios",
     console=False,
-    icon=None,
+    icon=os.path.join(ROOT, "andamios_app", "resources", "andamios.ico"),
 )
 coll = COLLECT(exe, a.binaries, a.datas, name="Andamios")

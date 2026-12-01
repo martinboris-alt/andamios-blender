@@ -1,0 +1,62 @@
+# Compila la aplicación de escritorio (Windows: instalador; Linux: .deb + tar.gz)
+# y deja los ficheros como "artifacts" de la ejecución. NO publica releases.
+#
+# Se lanza a mano (Actions → "App de escritorio" → Run workflow) o al subir una
+# etiqueta app-v*. Para publicar, descarga los artifacts y súbelos tú.
+name: App de escritorio
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "app-v*"
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Dependencias
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python -m pip install --upgrade pip
+          .venv\Scripts\python -m pip install -r requirements-app.txt pyinstaller
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - name: Tests
+        run: .venv\Scripts\python -m pytest calc/tests andamios_core/tests andamios_app/tests -q
+      - name: Ejecutable + instalador
+        run: powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Andamios-Windows
+          path: dist/Andamios-*-Setup.exe
+
+  linux:
+    # La glibc de esta imagen marca la distribución más antigua soportada
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Librerías del sistema
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1 libegl1 libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libfontconfig1 libdbus-1-3
+      - name: Ejecutable + paquetes
+        run: xvfb-run -a bash packaging/linux/build_linux.sh "$RUNNER_TEMP/venv"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Andamios-Linux
+          path: |
+            dist/linux/*.deb
+            dist/linux/*.tar.gz
+            dist/linux/*.AppImage

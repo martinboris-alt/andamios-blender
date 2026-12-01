@@ -12,6 +12,14 @@ def main(argv=None):
     if here not in sys.path:
         sys.path.insert(0, here)
 
+    if sys.platform == "win32":
+        # Icono propio en la barra de tareas (si no, Windows agrupa con python.exe)
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MechanicalPro.Andamios")
+        except Exception:  # noqa: BLE001
+            pass
+
     from .gpu import apply_linux_prime_offload
     apply_linux_prime_offload()
 

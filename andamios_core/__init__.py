@@ -15,7 +15,7 @@ from .parts import (  # noqa: F401
 )
 from .vec import Vector  # noqa: F401
 
-__version__ = "0.8.0.dev0"
+__version__ = "0.8.0"
 
 
 def generate_parts(points, params=None):

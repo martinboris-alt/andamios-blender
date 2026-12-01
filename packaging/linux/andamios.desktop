@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Andamios
+GenericName=Diseño y cálculo de andamios
+Comment=Genera, calcula (EN 12811 / EN 1993) y documenta andamios multidireccionales
+Exec=andamios %f
+Icon=andamios
+Terminal=false
+Categories=Graphics;Engineering;Science;
+MimeType=application/x-andamios-project;
+Keywords=andamio;scaffold;ringlock;layher;

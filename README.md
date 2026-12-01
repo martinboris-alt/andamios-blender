@@ -1,8 +1,8 @@
-# Andamios — Addon de Blender para diseño y cálculo de andamios paramétricos
+# Andamios — diseño y cálculo de andamios paramétricos
 
 > Diseña andamios multidireccional 3D, calcula su resistencia según
-> **EN 1993-1-1 + EN 12811-1** y exporta planos CAD profesionales — todo
-> dentro de Blender. **De cero a un plano A3 normativo en 5 minutos.**
+> **EN 1993-1-1 + EN 12811-1** y exporta planos CAD profesionales — como
+> **programa de escritorio para Windows y Linux** o dentro de Blender. **De cero a un plano A3 normativo en 5 minutos.**
 
 ![Andamio U-shape generado con el addon](tutorial/assets/ex3_ushape_iso.png)
 
@@ -12,6 +12,24 @@
 [![Web](https://img.shields.io/badge/landing-mechanicalpro.es%2Fandamios-2563eb)](https://mechanicalpro.vercel.app/andamios)
 
 ---
+
+## Programa de escritorio (Windows / Linux)
+
+Desde la versión 0.8 Andamios es también un programa independiente: no hace falta Blender.
+
+- **Windows 10/11**: ejecuta `Andamios-<versión>-Setup.exe`. Se instala para tu usuario (sin
+  permisos de administrador), crea el acceso en el menú Inicio y asocia los proyectos
+  `.andamio`. Se desinstala desde *Configuración → Aplicaciones*.
+- **Ubuntu / Debian**: `sudo apt install ./andamios_<versión>_amd64.deb` y búscalo como
+  *Andamios* en el menú (o `andamios` en la terminal).
+- **Cualquier Linux**: descomprime `Andamios-<versión>-linux-x86_64.tar.gz` y ejecuta
+  `Andamios/Andamios`.
+
+Importa el edificio (STEP, IGES, OBJ, STL, glTF), dibuja o pica la trayectoria, genera el
+andamio, calcúlalo y exporta BOM, planos y modelo 3D. Guía, arquitectura y cómo compilar los
+instaladores: [APP_ESCRITORIO.md](APP_ESCRITORIO.md).
+
+El add-on de Blender sigue disponible y usa el mismo núcleo (mismas piezas y mismo cálculo).
 
 ## ¿Qué hace?
 

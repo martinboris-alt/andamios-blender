@@ -1,6 +1,6 @@
 # Andamios — aplicación de escritorio (sin Blender)
 
-Estado: **prototipo (fase 1)**, rama `feature/app-independiente`. Versión del núcleo `0.8.0.dev0`.
+Estado: **0.8.0 — instalable en Windows y Linux**, rama `feature/app-independiente`. Versión del núcleo `0.8.0.dev0`.
 
 ## Arquitectura
 
@@ -68,22 +68,49 @@ El extremo de pared de cada anclaje se apoya automáticamente
 anclaje está articulado en sus extremos, trabaja a axil (no transmite momento a la pared). Vale
 para la app y para el add-on.
 
-## Empaquetado
+## Instalar
 
-```bash
-.venv/Scripts/python -m pip install pyinstaller
-.venv/Scripts/pyinstaller packaging/andamios.spec --noconfirm     # → dist/Andamios/
+| Sistema | Fichero | Cómo |
+|---|---|---|
+| Windows 10/11 x64 | `Andamios-<v>-Setup.exe` | Doble clic. Instala para tu usuario sin pedir administrador (el asistente permite "para todos"). Menú Inicio, icono opcional en el escritorio, asociación `.andamio`. Desinstalar: Configuración → Aplicaciones. |
+| Ubuntu / Debian | `andamios_<v>_amd64.deb` | `sudo apt install ./andamios_<v>_amd64.deb` → `/opt/andamios`, comando `andamios`, entrada en el menú y asociación `.andamio`. |
+| Otros Linux | `Andamios-<v>-linux-x86_64.tar.gz` | Descomprimir y ejecutar `Andamios/Andamios`. |
+
+Los ejemplos (`edificio_L.step`, `nave.obj`, `trayectoria_L.csv`) van dentro de la instalación
+(`_internal/samples`; en Windows hay un acceso "Ejemplos de Andamios" en el menú Inicio).
+
+## Compilar los instaladores
+
+La versión sale de `andamios_core.__version__`. El icono se regenera con `python tools/make_icon.py`.
+
+**Windows** (necesita `.venv` con `requirements-app.txt` y [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
+
+```powershell
+.venv\Scripts\python -m pip install pyinstaller
+powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1
 ```
 
-Probado en Windows 10: la carpeta `dist/Andamios` ocupa ~750 MB (Qt + VTK + OpenCASCADE) y
-`Andamios.exe --selftest <carpeta>` importa el edificio de ejemplo, genera, calcula y guarda una
-captura (`selftest.png`) y un log (`selftest.log`).
+Hace PyInstaller (`dist\Andamios`, ~750 MB), pasa el autotest del ejecutable
+(`Andamios.exe --selftest <carpeta>`: importa el ejemplo, genera, calcula, guarda captura y log)
+y compila `packaging\windows\andamios.iss` → `dist\Andamios-<v>-Setup.exe`.
 
-Pendiente (fase 2): instalador Inno Setup (Windows), AppImage/.deb (Linux, sin probar aún) y
-GitHub Action.
+**Linux** (Ubuntu/Debian con `python3-venv` y `binutils`):
+
+```bash
+bash packaging/linux/build_linux.sh            # → dist/linux/*.deb, *.tar.gz (y AppImage si hay appimagetool)
+```
+
+El ejecutable hereda la glibc del sistema donde se compila: para repartirlo, compílalo en la
+distribución más antigua que quieras soportar.
+
+**GitHub Actions** (`.github/workflows/app-build.yml`, "App de escritorio"): se lanza a mano o con
+una etiqueta `app-v*`, compila en Windows Server 2022 y Ubuntu 22.04, pasa los tests y el autotest
+y deja el instalador, el `.deb` y el `.tar.gz` como *artifacts*. No publica ninguna release (el
+flujo `release.yml` del add-on, con etiquetas `v*`, no cambia).
 
 ## Pendiente / fase 2
 
+- Firma de código del instalador de Windows (sin firma, SmartScreen avisa la primera vez).
 - Importación IFC (ifcopenshell) y nubes de puntos.
 - Exportación BOM a Excel, plano a PDF/DXF, modelo STEP/IFC.
 - Informe HTML con vistas 3D (`calc/report.py` usa capturas de Blender; en la app se harán con VTK).
