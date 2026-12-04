@@ -44,18 +44,23 @@ python -m venv .venv
 .venv/Scripts/python -m pytest calc/tests andamios_core/tests andamios_app/tests
 ```
 
-Flujo en la app:
-1. **Archivo → Importar geometría** (STEP, IGES, OBJ, STL, PLY, glTF). STEP/IGES llegan en mm
-   y se pasan a metros; en mallas se pregunta la unidad ("auto" = mm si mide > 500).
-2. **Trayectoria**: escribe los puntos, pulsa **Picar en el modelo** y haz clic sobre la
-   geometría, o **Importar…** un DXF (polilínea de planta) o CSV (`x;y;z`). El andamio se monta a
-   la **izquierda** del sentido de avance; el botón ⇄ invierte el sentido.
-3. Ajusta parámetros (se regenera solo con "Auto").
-4. Pestaña **Cálculo → Calcular**: colorea por utilización y lista los elementos críticos (clic =
-   acercar la cámara).
-5. **Archivo → Exportar**: BOM HTML, plano CAD A3 multihoja HTML/SVG, modelo glTF/OBJ/STL, captura.
-6. **Guardar proyecto** (`.andamio`, JSON con puntos, parámetros, opciones de cálculo y modelos
-   importados con ruta relativa).
+Flujo en la app (interfaz por pasos):
+- **Pantalla de inicio**: ver un ejemplo, importar el edificio, abrir un proyecto (o uno
+  reciente) o empezar sin modelo.
+- **Panel de pasos** a la izquierda, con ✔ cuando cada uno está hecho y botones
+  Anterior / Siguiente:
+  1. **Entorno**: importar el edificio (STEP, IGES, OBJ, STL, PLY, glTF). STEP/IGES llegan en mm
+     y se pasan a metros solos; en mallas se pregunta la unidad. Opcional.
+  2. **Recorrido**: «Marcar en el modelo» y clic sobre la geometría (aviso amarillo en el visor;
+     Retroceso borra el último, Esc termina), o importar DXF/CSV, o escribir coordenadas. El
+     andamio va a la **izquierda** del sentido de avance; «Invertir lado» lo cambia.
+  3. **Andamio**: datos básicos (plantas, altura, ancho, vanos, qué incluir) y «Más opciones»
+     plegado. Los campos que no aplican se desactivan; cada uno tiene ayuda al pasar el ratón.
+  4. **Cálculo**: uso y viento; resultado tipo semáforo, barras más cargadas con «por qué» y
+     «qué hacer» (clic = acercar la cámara). Avisa si el andamio cambió después de calcular.
+  5. **Entregables**: lista de materiales, plano A3, modelo 3D, captura, guardar proyecto.
+- **Barra de herramientas**: inicio, abrir, guardar, importar, vistas, capas (edificio y
+  categorías del andamio), Calcular (F5) y Exportar. F1 = ayuda.
 
 GPU: en Windows, **Opciones → Usar la GPU de alto rendimiento** guarda la preferencia en la
 configuración de gráficos de Windows (se deshace desde Configuración > Pantalla > Gráficos).

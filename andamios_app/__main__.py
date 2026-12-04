@@ -32,7 +32,8 @@ def main(argv=None):
     app = QtWidgets.QApplication(argv)
     app.setApplicationName("Andamios")
     app.setOrganizationName("MechanicalPro")
-    app.setStyle("Fusion")
+    from . import style
+    style.apply(app)
     icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources", "andamios.png")
     if os.path.exists(icon):
         app.setWindowIcon(QtGui.QIcon(icon))
@@ -51,6 +52,7 @@ def main(argv=None):
             pass
         else:
             w._import_file(path, "auto")
+            w.goto_step(1)
     return app.exec()
 
 
