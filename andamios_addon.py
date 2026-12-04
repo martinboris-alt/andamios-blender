@@ -57,6 +57,7 @@ from andamios_core.catalog import (  # noqa: E402,F401
 )
 
 SCAFFOLD_COLLECTION = "Scaffold"
+CUTOUT_COLLECTION = "Andamios_Recortes"   # cajas de recorte (no se borran al regenerar)
 
 def _deck_catalog_enum_items(self, context):
     """Lista filtrable para EnumProperty. Filtros tomados de la prop activa."""
@@ -347,7 +348,63 @@ def scaffold_params_from_props(props):
     """Convierte las propiedades del panel en `ScaffoldParams` del núcleo."""
     params = ScaffoldParams.from_object(props)
     params.ladder_positions = [float(s.position) for s in props.ladder_slots]
+    params.cutouts = [_cutout_box_dict(o) for o in _cutout_objects()]
     return params
+
+
+# ---------------------------------------------------------------------------
+# Recortes: cajas en la colección "Andamios_Recortes". Cada celda (vano × planta)
+# cuyo centro queda dentro de una caja se quita; el núcleo deja el resto montable
+# (postes cortados, barandillas en los bordes, viga puente si hace falta…).
+# ---------------------------------------------------------------------------
+
+def _cutout_objects():
+    coll = bpy.data.collections.get(CUTOUT_COLLECTION)
+    if coll is None:
+        return []
+    # El ojo de la caja (ocultar) desactiva el recorte sin borrarlo.
+    return [o for o in coll.all_objects
+            if o.type == 'MESH' and not o.hide_viewport and not o.hide_get()]
+
+
+def _cutout_box_dict(obj):
+    """Caja orientada de un objeto: centro + semiejes en coordenadas mundo."""
+    bb = [Vector(c) for c in obj.bound_box]
+    lo = Vector((min(c.x for c in bb), min(c.y for c in bb), min(c.z for c in bb)))
+    hi = Vector((max(c.x for c in bb), max(c.y for c in bb), max(c.z for c in bb)))
+    M = obj.matrix_world
+    R = M.to_3x3()
+    half = (hi - lo) * 0.5
+    axes = [R @ Vector((half.x, 0, 0)), R @ Vector((0, half.y, 0)), R @ Vector((0, 0, half.z))]
+    c = M @ ((lo + hi) * 0.5)
+    return {"box": {"center": tuple(c), "axes": [tuple(a) for a in axes]}}
+
+
+def _cutout_collection(context):
+    coll = bpy.data.collections.get(CUTOUT_COLLECTION)
+    if coll is None:
+        coll = bpy.data.collections.new(CUTOUT_COLLECTION)
+        context.scene.collection.children.link(coll)
+    return coll
+
+
+def _wrap(text, width=48):
+    """Parte un texto largo en líneas para `layout.label` (que no ajusta)."""
+    out, line = [], ""
+    for w in text.split():
+        if line and len(line) + 1 + len(w) > width:
+            out.append(line)
+            line = w
+        else:
+            line = f"{line} {w}" if line else w
+    if line:
+        out.append(line)
+    return out
+
+
+def _store_stats(props, stats):
+    props.last_summary = _format_summary(stats)
+    props.last_warnings = "\n".join(stats.get("warnings", []) or [])
 
 
 def path_points_from_props(props):
@@ -482,6 +539,9 @@ def _format_summary(stats):
         f"Postes:{stats['poles']}  Travesaños:{stats['ledgers']}  "
         f"Plataformas:{stats['decks']}  Cruces:{stats['braces']}  "
         f"Escaleras:{stats['ladders']}  Barandillas:{stats['rails']}"
+        + (f"  |  Recortes: {len(stats['cutout_cells'])} celdas quitadas"
+           + (f" · {stats['girders']} viga(s) puente" if stats.get('girders') else "")
+           if stats.get('cutout_cells') else "")
     )
 
 
@@ -503,6 +563,9 @@ def _path_signature(props):
         else:
             t = item.obj.matrix_world.translation
             sig.append((item.obj.name, round(t.x, 6), round(t.y, 6), round(t.z, 6)))
+    for o in _cutout_objects():   # mover / escalar una caja de recorte también regenera
+        sig.append((o.name,) + tuple(round(v, 5) for row in o.matrix_world for v in row)
+                   + tuple(round(v, 5) for v in o.dimensions))
     return tuple(sig)
 
 
@@ -527,7 +590,7 @@ def _auto_deferred_regen():
             catalog=str(getattr(props, "bay_length_catalog", "?")),
         ):
             stats = generate_scaffold(props, bpy.context)
-            props.last_summary = _format_summary(stats)
+            _store_stats(props, stats)
     except Exception as e:
         print(f"[Andamios auto-update] {e}")
     finally:
@@ -1015,6 +1078,7 @@ class ANDAMIOS_Props(PropertyGroup):
     )
 
     last_summary: StringProperty(default="")
+    last_warnings: StringProperty(default="")
 
     # ------------------------------------------------------------------
     # Propiedades del módulo de cálculo estructural (calc/)
@@ -1333,9 +1397,123 @@ class ANDAMIOS_OT_generate(Operator):
         except Exception as e:
             self.report({'ERROR'}, str(e))
             return {'CANCELLED'}
-        msg = _format_summary(stats)
-        props.last_summary = msg
-        self.report({'INFO'}, msg)
+        _store_stats(props, stats)
+        self.report({'INFO'}, props.last_summary)
+        return {'FINISHED'}
+
+
+class ANDAMIOS_OT_cutout_add(Operator):
+    """Añade una caja de recorte junto al cursor 3D, del tamaño de un vano y una
+    planta. Muévela (G) y escálala (S): lo que tape se quita del andamio"""
+    bl_idname = "andamios.cutout_add"
+    bl_label = "Añadir caja de recorte"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        props = context.scene.andamios_props
+        pts = [Vector(p) for p in path_points_from_props(props)]
+        if len(pts) < 2:
+            self.report({'WARNING'}, "Define primero la trayectoria (al menos 2 puntos).")
+            return {'CANCELLED'}
+        cur = context.scene.cursor.location.copy()
+        # Tramo del recorrido más cercano al cursor (en planta)
+        best = None
+        segs = list(zip(pts[:-1], pts[1:]))
+        if props.closed_loop and len(pts) >= 3:
+            segs.append((pts[-1], pts[0]))
+        for a, b in segs:
+            ab = (b - a).to_2d()
+            L2 = ab.length_squared
+            if L2 < 1e-12:
+                continue
+            t = max(0.0, min(1.0, (cur.to_2d() - a.to_2d()).dot(ab) / L2))
+            q = a.to_2d() + ab * t
+            d = (cur.to_2d() - q).length
+            if best is None or d < best[0]:
+                best = (d, a, b, t)
+        _, a, b, t = best
+        fwd = (b - a).to_2d().normalized()
+        perp = Vector((-fwd.y, fwd.x))
+        h = max(0.5, props.floor_height)
+        bay = max(0.5, props.section_length)
+        depth = props.scaffold_depth
+        base = props.base_z
+        band = max(0, min(props.floor_count - 1, int((cur.z - base) // h)))
+        p2 = a.to_2d() + (b - a).to_2d() * t + perp * (depth * 0.5)
+        center = Vector((p2.x, p2.y, base + (band + 0.5) * h))
+
+        mesh = bpy.data.meshes.new("Recorte")
+        bm = bmesh.new()
+        bmesh.ops.create_cube(bm, size=1.0)
+        bm.to_mesh(mesh)
+        bm.free()
+        obj = bpy.data.objects.new("Recorte", mesh)
+        _cutout_collection(context).objects.link(obj)
+        obj.location = center
+        obj.rotation_euler = (0.0, 0.0, atan2(fwd.y, fwd.x))
+        obj.scale = (bay, depth + 0.6, h)
+        obj.display_type = 'WIRE'
+        obj.show_in_front = True
+        obj.color = (0.9, 0.1, 0.1, 1.0)
+        obj.hide_render = True
+        obj["andamio_recorte"] = True
+        for o in context.selected_objects:
+            o.select_set(False)
+        obj.select_set(True)
+        context.view_layer.objects.active = obj
+        try:
+            stats = generate_scaffold(props, context)
+            _store_stats(props, stats)
+        except Exception as e:  # noqa: BLE001
+            self.report({'ERROR'}, str(e))
+        self.report({'INFO'}, "Caja de recorte añadida: muévela (G) y escálala (S) sobre el "
+                              "andamio y pulsa Generar (o activa Auto-actualizar).")
+        return {'FINISHED'}
+
+
+class ANDAMIOS_OT_cutout_remove(Operator):
+    """Borra las cajas de recorte seleccionadas (o la última si no hay ninguna seleccionada)"""
+    bl_idname = "andamios.cutout_remove"
+    bl_label = "Quitar caja de recorte"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        coll = bpy.data.collections.get(CUTOUT_COLLECTION)
+        boxes = [o for o in (coll.all_objects if coll else []) if o.type == 'MESH']
+        if not boxes:
+            return {'CANCELLED'}
+        sel = [o for o in boxes if o.select_get()] or [boxes[-1]]
+        for o in sel:
+            mesh = o.data
+            bpy.data.objects.remove(o, do_unlink=True)
+            if mesh and mesh.users == 0:
+                bpy.data.meshes.remove(mesh)
+        props = context.scene.andamios_props
+        if len(_path_objects(props)) >= 2:
+            try:
+                _store_stats(props, generate_scaffold(props, context))
+            except Exception as e:  # noqa: BLE001
+                self.report({'ERROR'}, str(e))
+        return {'FINISHED'}
+
+
+class ANDAMIOS_OT_cutout_select(Operator):
+    """Selecciona esta caja de recorte"""
+    bl_idname = "andamios.cutout_select"
+    bl_label = "Seleccionar caja de recorte"
+    bl_options = {'REGISTER', 'UNDO'}
+    name: StringProperty()
+
+    def execute(self, context):
+        obj = bpy.data.objects.get(self.name)
+        if obj is None:
+            return {'CANCELLED'}
+        for o in context.selected_objects:
+            o.select_set(False)
+        if obj.hide_get():
+            obj.hide_set(False)
+        obj.select_set(True)
+        context.view_layer.objects.active = obj
         return {'FINISHED'}
 
 
@@ -1404,6 +1582,7 @@ class ANDAMIOS_OT_clear(Operator):
     def execute(self, context):
         _clear_collection(SCAFFOLD_COLLECTION)
         context.scene.andamios_props.last_summary = ""
+        context.scene.andamios_props.last_warnings = ""
         return {'FINISHED'}
 
 
@@ -1676,6 +1855,34 @@ class ANDAMIOS_PT_panel(Panel):
         sub_t2.enabled = props.add_ties
         sub_t2.prop(props, "tie_length")
 
+        # ── Recortes (huecos) ───────────────────────────────────────────────
+        box = layout.box()
+        box.label(text="Recortes (huecos)", icon='MOD_BOOLEAN')
+        hint = box.column(align=True)
+        hint.scale_y = 0.75
+        for ln in _wrap("Quita un trozo del andamio con una caja: lo que tape se elimina "
+                        "y el resto queda montable (postes cortados, barandillas en los "
+                        "bordes y viga puente si quitas la parte de abajo)."):
+            hint.label(text=ln)
+        row = box.row(align=True)
+        row.operator("andamios.cutout_add", icon='ADD', text="Añadir caja")
+        row.operator("andamios.cutout_remove", icon='REMOVE', text="Quitar")
+        coll = bpy.data.collections.get(CUTOUT_COLLECTION)
+        boxes = [o for o in (coll.all_objects if coll else []) if o.type == 'MESH']
+        if boxes:
+            col = box.column(align=True)
+            for o in boxes:
+                r = col.row(align=True)
+                op = r.operator("andamios.cutout_select", text=o.name, icon='CUBE',
+                                depress=o.select_get())
+                op.name = o.name
+                r.prop(o, "hide_viewport", text="", emboss=False)
+            tip = box.column(align=True)
+            tip.scale_y = 0.75
+            tip.label(text="Muévela (G) / escálala (S) sobre el andamio.", icon='INFO')
+            if not props.auto_update:
+                tip.label(text="Pulsa Generar, o activa Auto-actualizar.")
+
         # ── Catálogo Ringlock EU de bandejas (Fase 1) ───────────────────────
         box = layout.box()
         box.label(text="Bandejas — Catálogo Ringlock EU", icon='MESH_PLANE')
@@ -1747,6 +1954,14 @@ class ANDAMIOS_PT_panel(Panel):
             box.label(text="Resumen:", icon='INFO')
             for line in props.last_summary.split("  |  "):
                 box.label(text=line)
+        if props.last_warnings:
+            box = layout.box()
+            box.label(text="Avisos", icon='ERROR')
+            col = box.column(align=True)
+            col.scale_y = 0.8
+            for w in props.last_warnings.split("\n"):
+                for k, ln in enumerate(_wrap(w)):
+                    col.label(text=ln, icon='DOT' if k == 0 else 'BLANK1')
 
         # Reporte de errores del addon (no confundir con "Comprobar modelo"
         # del cálculo, que valida la geometría). Esta sección es solo para
@@ -1774,6 +1989,9 @@ CLASSES = (
     ANDAMIOS_OT_ladder_add,
     ANDAMIOS_OT_ladder_remove,
     ANDAMIOS_OT_generate,
+    ANDAMIOS_OT_cutout_add,
+    ANDAMIOS_OT_cutout_remove,
+    ANDAMIOS_OT_cutout_select,
     ANDAMIOS_OT_clear,
     ANDAMIOS_OT_deck_audit,
     ANDAMIOS_OT_deck_auto_cover,

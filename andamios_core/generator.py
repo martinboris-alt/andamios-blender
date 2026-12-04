@@ -260,13 +260,18 @@ def _bays_label(a, b):
     return f"el vano {a + 1}" if a == b else f"los vanos {a + 1}–{b + 1}"
 
 
-def _cutout_cells(params, nodes_front, n_bays, floor_count):
+def _cutout_cells(params, nodes_front, n_bays, floor_count, nodes_back=None,
+                  ref_z=0.0, floor_h=2.0):
     """Celdas (vano, planta) que quitan los recortes de `params.cutouts`.
 
-    Cada recorte es un dict {"s0", "s1", "f0", "f1"}: tramo a lo largo del
-    recorrido (m desde el primer punto) y plantas (1 = la más baja), ambas
-    incluidas. Se ajusta a vanos completos: entra un vano si el tramo cubre al
-    menos la mitad de su largo, o si el tramo cae entero dentro de él.
+    Cada recorte es un dict de una de estas dos formas:
+      - {"s0", "s1", "f0", "f1"}: tramo a lo largo del recorrido (m desde el
+        primer punto) y plantas (1 = la más baja), ambas incluidas. Se ajusta a
+        vanos completos: entra un vano si el tramo cubre al menos la mitad de su
+        largo, o si el tramo cae entero dentro de él.
+      - {"box": {"center": (x, y, z), "axes": [a1, a2, a3]}}: caja orientada
+        (a1..a3 = semiejes en coordenadas mundo, p. ej. una caja de Blender).
+        Se quita cada celda cuyo centro cae dentro de la caja.
     Devuelve (set de (i, f), lista de avisos)."""
     cuts = list(getattr(params, "cutouts", None) or [])
     out, warnings = set(), []
@@ -280,6 +285,16 @@ def _cutout_cells(params, nodes_front, n_bays, floor_count):
         cum += L
         ends.append(cum)
     for k, c in enumerate(cuts, 1):
+        if isinstance(c, dict) and "box" in c:
+            got = _box_cells(c["box"], nodes_front, nodes_back or nodes_front, n_bays,
+                             floor_count, ref_z, floor_h)
+            if got is None:
+                warnings.append(f"Recorte {k}: caja no válida, se ignora.")
+            elif not got:
+                warnings.append(f"Recorte {k}: la caja no tapa el centro de ningún vano; "
+                                f"agrándala o muévela sobre el andamio.")
+            out.update(got or ())
+            continue
         try:
             s0, s1 = float(c.get("s0", 0.0)), float(c.get("s1", 0.0))
             f0, f1 = int(c.get("f0", 1)), int(c.get("f1", floor_count))
@@ -299,6 +314,27 @@ def _cutout_cells(params, nodes_front, n_bays, floor_count):
             continue
         out.update((i, f) for i in bays for f in range(f0, f1 + 1))
     return out, warnings
+
+
+def _box_cells(box, nodes_front, nodes_back, n_bays, floor_count, ref_z, floor_h):
+    try:
+        c = [float(v) for v in box["center"]]
+        axes = [[float(v) for v in a] for a in box["axes"]]
+        assert len(c) == 3 and len(axes) == 3 and all(len(a) == 3 for a in axes)
+    except (KeyError, TypeError, ValueError, AssertionError):
+        return None
+    sq = [sum(v * v for v in a) for a in axes]
+    if min(sq) < 1e-12:
+        return None
+    got = set()
+    for i in range(n_bays):
+        q = (nodes_front[i] + nodes_front[i + 1] + nodes_back[i] + nodes_back[i + 1]) * 0.25
+        for f in range(1, floor_count + 1):
+            d = (q.x - c[0], q.y - c[1], ref_z + (f - 0.5) * floor_h - c[2])
+            if all(abs(d[0] * a[0] + d[1] * a[1] + d[2] * a[2]) <= s2 + 1e-9
+                   for a, s2 in zip(axes, sq)):
+                got.add((i, f))
+    return got
 
 
 def generate_scaffold(points, params, builder):
@@ -469,7 +505,8 @@ def generate_scaffold(points, params, builder):
     #   - si se quita la parte baja y queda andamio encima: viga puente de celosía
     #     entre los postes que siguen apoyados en el suelo (si no hay apoyo a los dos
     #     lados, esa parte colgada también se quita, con aviso).
-    cut, cut_warnings = _cutout_cells(params, nodes_front, n_bays, floor_count)
+    cut, cut_warnings = _cutout_cells(params, nodes_front, n_bays, floor_count,
+                                      nodes_back, ref_z, floor_h)
     if cut or cut_warnings:      # sin recortes, las estadísticas no cambian
         stats["warnings"] = list(cut_warnings)
         stats["girders"] = 0

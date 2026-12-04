@@ -157,3 +157,22 @@ def test_long_girder_warns():
 def test_point_cut_inside_one_bay():
     parts, _ = gen([{"s0": 7.0, "s1": 7.0, "f0": 2, "f1": 2}])
     assert not decks(parts, 2, 2) and decks(parts, 2, 1)
+
+
+def test_box_cutout_same_as_range():
+    """Una caja (como un cubo de Blender) que tapa el vano 2, plantas 1–2."""
+    box = {"box": {"center": (7.5, 0.4, 2.0),
+                   "axes": [(1.6, 0, 0), (0, 1.0, 0), (0, 0, 2.1)]}}
+    a, sa = gen([box])
+    b, sb = gen([{"s0": 6, "s1": 9, "f0": 1, "f1": 2}])
+    assert set(a) == set(b) and sa["girders"] == sb["girders"] == 1
+
+
+def test_rotated_box_and_empty_box_warning():
+    import math
+    c, s_ = math.cos(math.radians(30)), math.sin(math.radians(30))
+    box = {"box": {"center": (7.5, 0.4, 7.0), "axes": [(1.6 * c, 1.6 * s_, 0), (-s_, c, 0), (0, 0, 1.0)]}}
+    parts, _ = gen([box])
+    assert not decks(parts, 4, 2) and decks(parts, 3, 2)
+    _, st = gen([{"box": {"center": (50, 50, 0), "axes": [(1, 0, 0), (0, 1, 0), (0, 0, 1)]}}])
+    assert any("no tapa" in w for w in st["warnings"])

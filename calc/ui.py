@@ -1057,6 +1057,16 @@ class ANDAMIOS_PT_calc(Panel):
         else:
             metrics.label(text="Todo holgado", icon="CHECKMARK")
 
+        # Deformación excesiva: se avisa aunque la resistencia cumpla
+        # (el título sólo mira la utilización por resistencia/pandeo).
+        n_exc = int(scene.get("calc_defl_n_excessive", 0))
+        if n_exc:
+            mm = float(scene.get("calc_defl_worst_disp_m", 0.0)) * 1000.0
+            r = box.row()
+            r.alert = True
+            r.label(text=f"Deformación: {n_exc} barra{'s' if n_exc != 1 else ''} "
+                         f"sobre el límite (máx. {mm:.1f} mm)", icon="ERROR")
+
 
 # ===========================================================================
 # Sub-paneles colapsables — cada uno con su poll() para visibility condicional
