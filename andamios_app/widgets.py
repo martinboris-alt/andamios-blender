@@ -306,10 +306,29 @@ class PickBanner(QtWidgets.QFrame):
         b_undo = QtWidgets.QPushButton("Deshacer último")
         b_undo.clicked.connect(self.undo.emit)
         lay.addWidget(b_undo)
+        self.b_undo = b_undo
         b = style.primary(QtWidgets.QPushButton("Terminar"))
         b.clicked.connect(self.finish.emit)
         lay.addWidget(b)
+        self.b_finish = b
         self.hide()
+
+    _TEXTS = {
+        "points": ("<b>Añadiendo puntos:</b> haz clic sobre el edificio o el suelo. "
+                   "<b>Retroceso</b> borra el último · <b>Esc</b> o <b>Intro</b> termina.",
+                   "Deshacer último", "Terminar"),
+        "cut": ("<b>Marcando un recorte:</b> clic en dos esquinas opuestas del hueco, sobre el "
+                "andamio (abajo-izquierda y arriba-derecha). Dos clics a la misma altura = "
+                "todo lo alto. <b>Esc</b> cancela.",
+                "Repetir primer clic", "Cancelar"),
+    }
+
+    def set_mode(self, mode: str):
+        text, undo, finish = self._TEXTS[mode]
+        self.label.setText(text)
+        self.label.setWordWrap(True)
+        self.b_undo.setText(undo)
+        self.b_finish.setText(finish)
 
 
 def big_button(title: str, subtitle: str) -> QtWidgets.QPushButton:

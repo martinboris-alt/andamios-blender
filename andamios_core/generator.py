@@ -251,6 +251,56 @@ def _compute_path_geometry(points, params):
     return P, forwards, perps, seg_lens, front_corners, back_corners
 
 
+GIRDER_HEIGHT = 0.5   # canto de la viga puente de celosía (m)
+GIRDER_MAX_SPAN = 6.0  # luz a partir de la cual se avisa (m)
+
+
+def _bays_label(a, b):
+    """«el vano 3» / «los vanos 3–5» (índices desde 0)."""
+    return f"el vano {a + 1}" if a == b else f"los vanos {a + 1}–{b + 1}"
+
+
+def _cutout_cells(params, nodes_front, n_bays, floor_count):
+    """Celdas (vano, planta) que quitan los recortes de `params.cutouts`.
+
+    Cada recorte es un dict {"s0", "s1", "f0", "f1"}: tramo a lo largo del
+    recorrido (m desde el primer punto) y plantas (1 = la más baja), ambas
+    incluidas. Se ajusta a vanos completos: entra un vano si el tramo cubre al
+    menos la mitad de su largo, o si el tramo cae entero dentro de él.
+    Devuelve (set de (i, f), lista de avisos)."""
+    cuts = list(getattr(params, "cutouts", None) or [])
+    out, warnings = set(), []
+    if not cuts:
+        return out, warnings
+    starts, ends = [], []
+    cum = 0.0
+    for i in range(n_bays):
+        L = (nodes_front[i + 1] - nodes_front[i]).length
+        starts.append(cum)
+        cum += L
+        ends.append(cum)
+    for k, c in enumerate(cuts, 1):
+        try:
+            s0, s1 = float(c.get("s0", 0.0)), float(c.get("s1", 0.0))
+            f0, f1 = int(c.get("f0", 1)), int(c.get("f1", floor_count))
+        except (TypeError, ValueError, AttributeError):
+            warnings.append(f"Recorte {k}: datos no válidos, se ignora.")
+            continue
+        lo, hi = min(s0, s1), max(s0, s1)
+        f0, f1 = max(1, min(f0, f1)), min(floor_count, max(f0, f1))
+        bays = []
+        for i in range(n_bays):
+            a, b = starts[i], ends[i]
+            overlap = min(b, hi) - max(a, lo)
+            if overlap >= 0.5 * (b - a) - 1e-6 or (a + 1e-6 < hi and lo < b - 1e-6 and a - 1e-6 <= lo and hi <= b + 1e-6):
+                bays.append(i)
+        if not bays or f0 > f1:
+            warnings.append(f"Recorte {k}: no abarca ningún vano completo; amplía el tramo.")
+            continue
+        out.update((i, f) for i in bays for f in range(f0, f1 + 1))
+    return out, warnings
+
+
 def generate_scaffold(points, params, builder):
     """Build the scaffold along the polyline `points` (list of XYZ) using
     `params` (ScaffoldParams or any object with the same attributes) and emit
@@ -408,6 +458,111 @@ def generate_scaffold(points, params, builder):
             every = max(1, params.ladder_every)
             ladder_bays.update(range(0, n_bays, every))
 
+    # ── Recortes (huecos) ──────────────────────────────────────────────────
+    # El andamio es una cuadrícula de celdas (vano i, planta f): la celda es el vano i
+    # entre el nivel f-1 y el f, con su plataforma en el nivel f. Un recorte quita
+    # celdas; todo lo demás se deduce de las que quedan para que sea montable:
+    #   - postes sólo donde hay celdas al lado (del nivel más bajo al más alto);
+    #   - travesaños sólo donde sostienen una plataforma o arrancan una planta;
+    #   - barandilla + rodapié transversales en cada borde que queda abierto;
+    #   - escaleras sólo si se puede subir desde la planta de abajo;
+    #   - si se quita la parte baja y queda andamio encima: viga puente de celosía
+    #     entre los postes que siguen apoyados en el suelo (si no hay apoyo a los dos
+    #     lados, esa parte colgada también se quita, con aviso).
+    cut, cut_warnings = _cutout_cells(params, nodes_front, n_bays, floor_count)
+    if cut or cut_warnings:      # sin recortes, las estadísticas no cambian
+        stats["warnings"] = list(cut_warnings)
+        stats["girders"] = 0
+        stats["cutout_cells"] = []
+
+    def cell(i, f):
+        return 1 <= f <= floor_count and 0 <= i < n_bays and (i, f) not in cut
+
+    def adj_bays(n):
+        if closed:
+            return ((n - 1) % n_bays, n % n_bays)
+        return tuple(b for b in (n - 1, n) if 0 <= b < n_bays)
+
+    def _first_band(i):
+        for ff in range(1, floor_count + 1):
+            if cell(i, ff):
+                return ff
+        return None
+
+    girder_runs = []      # (a, b, L): vanos a..b colgados de una viga con cordón superior en el nivel L
+    run_level = {}        # vano -> L
+    node_hang = {}        # nodo -> nivel de arranque del poste colgado
+    grounded = set()      # esquinas dentro de un hueco inferior: su poste baja al suelo
+
+    def _inner_corner(n):
+        n = n % n_unique_nodes if closed else n
+        return is_corner[n] and (closed or 0 < n < n_nodes - 1)
+
+    if cut:
+        # Las vigas puente son rectas: un hueco inferior que dobla una esquina se
+        # parte en tramos rectos y el poste de la esquina baja al suelo como apoyo.
+        i = 0
+        while i < n_bays:
+            fb = _first_band(i)
+            if fb is None or fb == 1:
+                i += 1
+                continue
+            a = i
+            while i + 1 < n_bays and (_first_band(i + 1) or 1) > 1 and not _inner_corner(i + 1):
+                i += 1
+            b = i
+            i += 1
+            right_n = (b + 1) % n_unique_nodes if closed else b + 1
+            left_ok = any(cell(bb, 1) for bb in adj_bays(a)) or _inner_corner(a)
+            right_ok = any(cell(bb, 1) for bb in adj_bays(right_n)) or _inner_corner(right_n)
+            for n in (a, right_n):
+                if _inner_corner(n) and left_ok and right_ok:
+                    grounded.add(n % n_unique_nodes if closed else n)
+            if not (left_ok and right_ok):
+                cut.update((k, ff) for k in range(a, b + 1) for ff in range(1, floor_count + 1))
+                stats["warnings"].append(
+                    f"Hueco inferior en {_bays_label(a, b)}: llega a un extremo y no hay postes a los "
+                    f"dos lados para apoyar una viga puente; se quita también lo de encima.")
+                continue
+            L = min(_first_band(k) for k in range(a, b + 1)) - 1
+            girder_runs.append((a, b, L))
+            for k in range(a, b + 1):
+                run_level[k] = L
+            for n in range(a + 1, b + 1):
+                node_hang[n % n_unique_nodes if closed else n] = L
+
+    def need_ledger(i, f):
+        """Travesaño longitudinal del vano i en el nivel f (también lo usan los transversales)."""
+        return cell(i, f) or cell(i, f + 1) or run_level.get(i) == f
+
+    def ladder_ok(i, f):
+        """Tramo de escalera del vano i que sube a la planta f."""
+        return cell(i, f) and (f == 1 or cell(i, f - 1))
+
+    def pole_levels(n):
+        """(nivel de arranque, nivel superior) del poste del nodo n, o None si no hay."""
+        bands = [ff for bb in adj_bays(n) for ff in range(1, floor_count + 1) if cell(bb, ff)]
+        if not bands:
+            return None
+        lo, hi = min(bands), max(bands)
+        if lo == 1 or n in grounded:
+            return 0, hi
+        return node_hang.get(n, lo - 1), hi
+
+    if cut:
+        for (ci, cf) in sorted(cut):
+            if not (0 <= ci < n_bays):
+                continue
+            q = [nodes_front[ci], nodes_front[ci + 1], nodes_back[ci + 1], nodes_back[ci]]
+            z0 = nodes_front[ci].z + (cf - 1) * floor_h
+            stats["cutout_cells"].append(([(v.x, v.y) for v in q], z0, z0 + floor_h))
+        for i in sorted(ladder_bays):
+            if any(cell(i, ff) for ff in range(1, floor_count + 1)) and \
+                    not all(ladder_ok(i, ff) for ff in range(1, floor_count + 1) if cell(i, ff)):
+                stats["warnings"].append(
+                    f"La escalera del vano {i + 1} queda interrumpida por un recorte: "
+                    f"revisa el acceso a las plantas de encima.")
+
     # Inclined ladders with a STANDARD length: the user-defined ladder_length determines the
     # tilt for the given floor_h. Each ladder spans one floor (rise = floor_h, hypotenuse =
     # ladder_length). Rungs are TRANSVERSE (across the bay, perpendicular to the path).
@@ -485,29 +640,37 @@ def generate_scaffold(points, params, builder):
     pole_F_segments = {}
     pole_B_segments = {}
     for i in range(n_unique_nodes):
+        span = pole_levels(i)
+        if span is None:
+            continue
         p = nodes_front[i]
-        bot = p.copy()
-        top = p + Vector((0, 0, pole_height))
+        bot = p.copy() if span[0] == 0 else p + Vector((0, 0, span[0] * floor_h))
+        top = p + Vector((0, 0, pole_height)) if span[1] == floor_count else \
+            p + Vector((0, 0, span[1] * floor_h + pole_top_offset))
         tag = "C" if is_corner[i] else "_"
         pole_F_segments[i] = _emit_pole_stack(bot, top, f"Pole_F{tag}_{i:03d}", coll_poles)
         if use_terrain:
             j_len = ref_z - ground_z_front[i]
         else:
             j_len = jack_h
-        if j_len > 0.001:
+        if j_len > 0.001 and span[0] == 0:
             _make_jack_base(B, bot, j_len, f"Jack_F{tag}_{i:03d}", coll_jacks)
         stats["poles"] += 1
     for i in range(n_unique_nodes):
+        span = pole_levels(i)
+        if span is None:
+            continue
         p = nodes_back[i]
-        bot = p.copy()
-        top = p + Vector((0, 0, pole_height))
+        bot = p.copy() if span[0] == 0 else p + Vector((0, 0, span[0] * floor_h))
+        top = p + Vector((0, 0, pole_height)) if span[1] == floor_count else \
+            p + Vector((0, 0, span[1] * floor_h + pole_top_offset))
         tag = "C" if is_corner[i] else "_"
         pole_B_segments[i] = _emit_pole_stack(bot, top, f"Pole_B{tag}_{i:03d}", coll_poles)
         if use_terrain:
             j_len = ref_z - ground_z_back[i]
         else:
             j_len = jack_h
-        if j_len > 0.001:
+        if j_len > 0.001 and span[0] == 0:
             _make_jack_base(B, bot, j_len, f"Jack_B{tag}_{i:03d}", coll_jacks)
         stats["poles"] += 1
 
@@ -530,6 +693,8 @@ def generate_scaffold(points, params, builder):
 
         # Longitudinal ledgers along front and back, per bay
         for i in range(n_bays):
+            if not need_ledger(i, f) or run_level.get(i) == f:
+                continue      # sin uso, o lo sustituye el cordón superior de la viga puente
             a = nodes_front[i] + zv
             b = nodes_front[i + 1] + zv
             B.tube(a, b, TUBE_DIAM, f"Ledger_F_F{f}_{i:03d}", coll_ledgers)
@@ -542,6 +707,8 @@ def generate_scaffold(points, params, builder):
         # node sits at the bisector offset, so the transverse length is depth/cos(α/2)
         # instead of `depth` — a non-standard piece tagged `Ledger_TC_` for the BOM.
         for i in range(n_unique_nodes):
+            if cut and not any(need_ledger(bb, f) for bb in adj_bays(i)):
+                continue
             a = nodes_front[i] + zv
             b = nodes_back[i] + zv
             # In closed mode, EVERY polyline vertex is an interior corner; in open mode,
@@ -559,6 +726,8 @@ def generate_scaffold(points, params, builder):
         # Decks per bay — solid, or pierced with a trapdoor when the bay carries an internal ladder
         if params.add_decks:
             for i in range(n_bays):
+                if not cell(i, f):
+                    continue
                 seg = bay_segment[i]
                 fwd = forwards[seg]
                 prp = perps[seg]
@@ -567,7 +736,7 @@ def generate_scaffold(points, params, builder):
                 bay_center = (nodes_front[i] + nodes_front[i + 1]) * 0.5 + prp * (depth * 0.5)
                 bay_center.z = ref_z + z + TUBE_DIAM * 0.5 + PLANK_THICKNESS * 0.5
 
-                if i in ladder_bays:
+                if i in ladder_bays and ladder_ok(i, f):
                     # Trapdoor for floor f is the top of ladder index (f-1).
                     # Zig-zag: dirn alternates per floor, putting the hole at +fwd or -fwd
                     # half of the bay. Hinge is on the OPPOSITE side from the ladder's lean
@@ -732,6 +901,8 @@ def generate_scaffold(points, params, builder):
                     seg_out = bay_segment[k % n_bays] if closed else bay_segment[k]
                     if seg_in == seg_out:
                         continue
+                    if cut and not all(cell(bb, f) for bb in adj_bays(k)):
+                        continue
                     qA = nodes_front[k]
                     qB = qA + perps[seg_in] * depth
                     qC = nodes_back[k]
@@ -754,6 +925,8 @@ def generate_scaffold(points, params, builder):
             for rail_h, tag in ((0.5, "mid"), (1.0, "top")):
                 rz = Vector((0, 0, rail_h))
                 for i in range(n_bays):
+                    if not cell(i, f):
+                        continue
                     a = nodes_front[i] + zv + rz
                     b = nodes_front[i + 1] + zv + rz
                     B.tube(a, b, TUBE_DIAM * 0.85, f"Rail_F_{tag}_F{f}_{i:03d}", coll_rails)
@@ -762,6 +935,8 @@ def generate_scaffold(points, params, builder):
                     B.tube(a2, b2, TUBE_DIAM * 0.85, f"Rail_B_{tag}_F{f}_{i:03d}", coll_rails)
                     stats["rails"] += 2
             for i in range(n_bays):
+                if not cell(i, f):
+                    continue
                 seg = bay_segment[i]
                 fwd = forwards[seg]
                 yaw = atan2(fwd.y, fwd.x)
@@ -794,8 +969,16 @@ def generate_scaffold(points, params, builder):
 
             # End-cap rails AND toeboard at the open ends of the polyline. Closed loops
             # have no endpoints to close, so this is skipped there.
-            if params.guardrails and not closed:
-                for end_idx in (0, n_nodes - 1):
+            # …y en cada borde que deja abierto un recorte (plataforma a un lado, hueco al otro).
+            cap_nodes = [] if closed else [k for k in (0, n_nodes - 1)
+                                           if cell(0 if k == 0 else n_bays - 1, f)]
+            if cut:
+                for k in range(n_unique_nodes):
+                    ab = adj_bays(k)
+                    if len(ab) == 2 and cell(ab[0], f) != cell(ab[1], f):
+                        cap_nodes.append(k)
+            if params.guardrails:
+                for end_idx in cap_nodes:
                     # Top + mid transverse rails
                     for rail_h, tag in ((0.5, "mid"), (1.0, "top")):
                         rz = Vector((0, 0, rail_h))
@@ -834,6 +1017,8 @@ def generate_scaffold(points, params, builder):
                 seg_out = bay_segment[k % n_bays] if closed else bay_segment[k]
                 if seg_in == seg_out:
                     continue
+                if cut and not all(cell(bb, f) for bb in adj_bays(k)):
+                    continue
                 bis = perps[seg_in] + perps[seg_out]
                 if bis.length < 1e-6:
                     continue
@@ -863,6 +1048,8 @@ def generate_scaffold(points, params, builder):
                 seg_in = bay_segment[(k - 1) % n_bays] if closed else bay_segment[k - 1]
                 seg_out = bay_segment[k % n_bays] if closed else bay_segment[k]
                 if seg_in == seg_out:
+                    continue
+                if cut and not all(cell(bb, f) for bb in adj_bays(k)):
                     continue
                 bis = perps[seg_in] + perps[seg_out]
                 if bis.length < 1e-6:
@@ -929,12 +1116,15 @@ def generate_scaffold(points, params, builder):
             n_emitted += 1
         return n_emitted
 
+    braced_bays = set()
     if params.add_braces:
         pattern = params.brace_pattern
         for f in range(floor_count):
             base_z = f * floor_h
             for i in range(n_bays):
                 if (i + f) % 2 != 0:
+                    continue
+                if not cell(i, f + 1):
                     continue
                 if i in ladder_bays:
                     continue
@@ -953,6 +1143,8 @@ def generate_scaffold(points, params, builder):
                     do_back = (parity4 == 2)
                 else:
                     do_front, do_back = True, False
+                if do_front or do_back:
+                    braced_bays.add(i)
                 if do_front:
                     n = _emit_brace_set(
                         nodes_front[i], nodes_front[i + 1],
@@ -979,6 +1171,8 @@ def generate_scaffold(points, params, builder):
             for i in range(n_bays):
                 if i % h_every_b != 0:
                     continue
+                if not cell(i, f):
+                    continue
                 if i in ladder_bays:
                     continue
                 if i < len(bay_is_compensation) and bay_is_compensation[i]:
@@ -999,6 +1193,8 @@ def generate_scaffold(points, params, builder):
             prp = perps[seg]
             center_xy = (nodes_front[i] + nodes_front[i + 1]) * 0.5 + prp * (depth * 0.5)
             for f_idx in range(floor_count):
+                if not ladder_ok(i, f_idx + 1):
+                    continue
                 d = _ladder_dirn(f_idx)
                 bot_xy = center_xy - fwd * (d * tilt_dx * 0.5)
                 top_xy = center_xy + fwd * (d * tilt_dx * 0.5)
@@ -1059,15 +1255,26 @@ def generate_scaffold(points, params, builder):
         while ref_z + z_step <= pole_top_z + 1e-3:
             rosette_zs.append(ref_z + z_step)
             z_step += ROSETTE_PITCH
+        def _rose_on_pole(n, z_at):
+            span = pole_levels(n)
+            if span is None:
+                return False
+            dz = z_at - ref_z
+            return span[0] * floor_h - 1e-3 <= dz <= span[1] * floor_h + pole_top_offset + 1e-3
+
         for z_at in rosette_zs:
             z_off_cm = round((z_at - ref_z) * 100)
             for i in range(n_unique_nodes):
+                if cut and not _rose_on_pole(i, z_at):
+                    continue
                 p = nodes_front[i]
                 pos = Vector((p.x, p.y, z_at))
                 rose = B.ring(pos, ROSETTE_DIAM, ROSETTE_INNER, ROSETTE_THK,
                                      f"Rose_F_Z{z_off_cm:04d}_{i:03d}", coll_rosettes)
                 _parent_to_segment(rose, pole_F_segments.get(i, []), z_at)
             for i in range(n_unique_nodes):
+                if cut and not _rose_on_pole(i, z_at):
+                    continue
                 p = nodes_back[i]
                 pos = Vector((p.x, p.y, z_at))
                 rose = B.ring(pos, ROSETTE_DIAM, ROSETTE_INNER, ROSETTE_THK,
@@ -1088,10 +1295,69 @@ def generate_scaffold(points, params, builder):
             seg = bay_segment[min(i, n_bays - 1)]
             prp = perps[seg]
             for f in range(every_m, floor_count + 1, every_m):
+                if cut:
+                    span = pole_levels(i)
+                    if span is None or not (span[0] <= f <= span[1]):
+                        continue
                 front_anchor = nodes_front[i].copy()
                 front_anchor.z = ref_z + f * floor_h
                 wall_point = front_anchor - prp * tie_len
                 B.tube(front_anchor, wall_point, TUBE_DIAM * 0.7, f"Tie_F{f}_{i:03d}", coll_ties)
+
+    # 5b) Vigas puente de celosía bajo los vanos colgados (huecos inferiores con andamio
+    # encima). Cordón superior en el nivel L (sustituye al travesaño longitudinal),
+    # cordón inferior GIRDER_HEIGHT más abajo, montantes en cada nodo y diagonales en
+    # zigzag (~45°). Se apoya en los postes de los extremos, que llegan al suelo.
+    for (a, b, L) in girder_runs:
+        zt_off = L * floor_h
+        zb_off = zt_off - GIRDER_HEIGHT
+        for row, nodes in (("F", nodes_front), ("B", nodes_back)):
+            def at(n, off, t=None, n2=None):
+                p0 = nodes[n]
+                if t is not None:
+                    p0 = p0.lerp(nodes[n2], t)
+                return Vector((p0.x, p0.y, p0.z + off))
+            for k in range(a, b + 1):
+                B.tube(at(k, zt_off), at(k + 1, zt_off), TUBE_DIAM, f"Girder_{row}_{k:03d}_top", coll_ledgers)
+                B.tube(at(k, zb_off), at(k + 1, zb_off), TUBE_DIAM, f"Girder_{row}_{k:03d}_bot", coll_ledgers)
+                bay_len_k = (nodes[k + 1] - nodes[k]).length
+                n_pan = max(1, int(round(bay_len_k / GIRDER_HEIGHT)))
+                for j in range(n_pan):
+                    t0, t1 = j / n_pan, (j + 1) / n_pan
+                    if j % 2 == 0:
+                        pa, pb = at(k, zb_off, t0, k + 1), at(k, zt_off, t1, k + 1)
+                    else:
+                        pa, pb = at(k, zt_off, t0, k + 1), at(k, zb_off, t1, k + 1)
+                    B.tube(pa, pb, TUBE_DIAM * 0.85, f"Girder_{row}_{k:03d}_d{j}", coll_ledgers)
+            for k in range(a, b + 2):
+                B.tube(at(k, zb_off), at(k, zt_off), TUBE_DIAM * 0.85, f"Girder_{row}_{k:03d}_v", coll_ledgers)
+        span_m = sum((nodes_front[k + 1] - nodes_front[k]).length for k in range(a, b + 1))
+        stats["girders"] += 1
+        stats["warnings"].append(
+            f"Viga puente en {_bays_label(a, b)}: luz {span_m:.2f} m, "
+            f"gálibo libre bajo la viga {zb_off:.2f} m.")
+        if span_m > GIRDER_MAX_SPAN + 1e-6:
+            stats["warnings"].append(
+                f"La viga puente de {_bays_label(a, b)} salva {span_m:.1f} m (más de "
+                f"{GIRDER_MAX_SPAN:.0f} m): comprueba el cálculo o deja un poste intermedio "
+                f"partiendo el hueco en dos.")
+
+    # Cada tramo de andamio separado por los recortes necesita sus propias cruces.
+    if cut and params.add_braces:
+        groups, cur = [], []
+        for i in range(n_bays):
+            if _first_band(i) is not None:
+                cur.append(i)
+            elif cur:
+                groups.append(cur)
+                cur = []
+        if cur:
+            groups.append(cur)
+        for g in groups:
+            if not any(i in braced_bays for i in g):
+                stats["warnings"].append(
+                    f"{_bays_label(g[0], g[-1]).capitalize()} {'se queda' if g[0] == g[-1] else 'se quedan'} sin cruces de arriostramiento: "
+                    f"añade cruces o une ese tramo al resto.")
 
     # 6) Apply per-category viewport colours so each component type is distinguishable
     B.finish()

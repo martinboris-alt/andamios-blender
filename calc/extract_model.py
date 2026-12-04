@@ -53,6 +53,7 @@ _TYPE_BY_PREFIX = (
     ("Pole_F",  "pole"),
     ("Pole_B",  "pole"),
     ("Ledger_", "ledger"),
+    ("Girder_", "ledger"),     # viga puente de celosía bajo un hueco (andamios_core)
     ("Brace_",  "brace"),
     ("HBrace_", "brace"),
     ("Tie_",    "tie"),

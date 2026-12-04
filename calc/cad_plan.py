@@ -51,6 +51,7 @@ _CATEGORY_STROKES: dict[str, tuple[str, float, str | None]] = {
     "brace":        ("#0a3055", 0.55, None),
     "tie":          ("#992222", 0.55, None),
     "husillo":      ("#000000", 0.5,  None),
+    "girder":       ("#7a2e8a", 0.55, None),
     # Bandeja: línea discontinua marrón a la altura del deck — diferente
     # a los travesaños para no confundirse al leer el alzado/planta.
     "plank":        ("#a06030", 0.4,  "1.6,1.0"),
@@ -937,6 +938,7 @@ _LEGEND_ITEMS: tuple[tuple[str, str], ...] = (
     ("toe",          "Rodapié"),
     ("plank",        "Bandeja / deck (línea discontinua)"),
     ("husillo",      "Husillo / base regulable"),
+    ("girder",       "Viga puente (celosía)"),
 )
 
 

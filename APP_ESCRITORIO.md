@@ -56,6 +56,7 @@ Flujo en la app (interfaz por pasos):
      andamio va a la **izquierda** del sentido de avance; «Invertir lado» lo cambia.
   3. **Andamio**: datos básicos (plantas, altura, ancho, vanos, qué incluir) y «Más opciones»
      plegado. Los campos que no aplican se desactivan; cada uno tiene ayuda al pasar el ratón.
+     **Recortes (huecos)**: quitar un trozo del andamio (ver abajo).
   4. **Cálculo**: uso y viento; resultado tipo semáforo, barras más cargadas con «por qué» y
      «qué hacer» (clic = acercar la cámara). Avisa si el andamio cambió después de calcular.
   5. **Entregables**: lista de materiales, plano A3, modelo 3D, captura, guardar proyecto.
@@ -65,6 +66,33 @@ Flujo en la app (interfaz por pasos):
 GPU: en Windows, **Opciones → Usar la GPU de alto rendimiento** guarda la preferencia en la
 configuración de gráficos de Windows (se deshace desde Configuración > Pantalla > Gráficos).
 En Linux con NVIDIA PRIME se activa el render offload automáticamente para el proceso.
+
+### Recortes (huecos)
+
+Paso 3 → «Recortes (huecos)». Cada recorte es un tramo del recorrido (m desde P0) y unas plantas
+(1 = la más baja). Se marca con dos clics en el visor sobre el andamio (esquinas opuestas del
+hueco; dos clics a la misma altura = todo lo alto) o se escribe en la tabla. El visor muestra en
+rojo lo que se quita.
+
+El núcleo (`andamios_core.generator`, `params.cutouts`) trata el andamio como una cuadrícula de
+celdas vano × planta, ajusta el recorte a celdas enteras y aplica unas reglas fijas para que lo
+que queda sea montable:
+
+- postes sólo donde hay andamio al lado, del nivel más bajo al más alto (continuos a través de
+  un hueco intermedio); husillo sólo si llegan al suelo;
+- travesaños sólo donde sostienen una plataforma o arrancan una planta;
+- barandilla y rodapié transversales en cada borde que queda abierto;
+- escaleras sólo donde se puede subir desde la planta de abajo (aviso si queda cortada);
+- **hueco abajo con andamio encima** → viga puente de celosía (canto 0,5 m, cordones, montantes y
+  diagonales `Girder_*`) entre los postes que siguen en el suelo. Entra en el cálculo, en la
+  lista de materiales («Vigas puente») y en el plano. Las vigas son rectas: en una esquina el
+  poste baja al suelo y hay una viga por tramo. Aviso si la luz pasa de 6 m. Si el hueco llega
+  al extremo del andamio (sin apoyo a un lado) se quita también lo de encima, con aviso;
+- aviso si un tramo separado se queda sin cruces.
+
+Los cuatro casos típicos (escalonado, corte a todo lo alto, hueco abajo con viga y hueco
+intermedio) están en `andamios_core/tests/test_cutouts.py`. Sin recortes el generador produce
+exactamente lo mismo que antes (referencia dorada).
 
 ### Anclajes a fachada en el cálculo
 

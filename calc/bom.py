@@ -129,6 +129,12 @@ CATEGORY_LABELS: dict[str, dict[str, str]] = {
         "description": "Pies regulables para nivelación. Permiten "
                        "compensar terreno irregular (use_terrain_z).",
     },
+    "girder": {
+        "label":       "Vigas puente",
+        "description": "Vigas de celosía (cordones, montantes y diagonales) "
+                       "que salvan un hueco inferior y sostienen el andamio "
+                       "de encima.",
+    },
     "rosette": {
         "label":       "Rosetas",
         "description": "Discos perforados (Ø120 mm) soldados al poste cada "
@@ -163,6 +169,8 @@ def category_for_name(name: str) -> str | None:
         # En el addon Ledger_F/B/T/TC son siempre de planta (deck-supporting).
         # Las barandillas no usan el prefijo Ledger_ sino Rail_.
         return "ledger_floor"
+    if name.startswith("Girder_"):
+        return "girder"
     if name.startswith("Rail_"):
         # Mid-rail / Top-rail / Corner-rail / End-rail = barandilla
         return "ledger_rail"

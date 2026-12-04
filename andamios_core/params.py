@@ -56,6 +56,11 @@ class ScaffoldParams:
     ladder_length: float = 2.5
     ladder_width: float = 0.42
     lid_open_deg: float = 85.0
+    # Recortes (huecos) — lista de dicts {"s0", "s1", "f0", "f1"}:
+    #   s0, s1: tramo a lo largo del recorrido (m desde el primer punto);
+    #   f0, f1: plantas que se quitan (1 = la más baja), ambas incluidas.
+    # El generador lo ajusta a vanos y plantas completos (ver generator._cutout_cells).
+    cutouts: List[dict] = field(default_factory=list)
 
     @classmethod
     def field_names(cls):
@@ -72,7 +77,7 @@ class ScaffoldParams:
         Blender). Los que falten conservan el valor por defecto."""
         kw = {}
         for name in cls.field_names():
-            if name == "ladder_positions":
+            if name in ("ladder_positions", "cutouts"):
                 continue
             if hasattr(obj, name):
                 kw[name] = getattr(obj, name)

@@ -36,6 +36,9 @@ class ScaffoldViewer:
         self._scaffold_actors: Dict[str, object] = {}
         self._scaffold_meshes: Dict[str, object] = {}
         self._path_actors: List[object] = []
+        self._cut_actors: List[object] = []
+        self._scaffold_pick = False
+        self._marker_actors: List[object] = []
         self._parts: list = []
         self._util_on = False
         self._picking = False
@@ -146,7 +149,7 @@ class ScaffoldViewer:
         for coll, pd in self._scaffold_meshes.items():
             col = CATEGORY_COLORS.get(coll, (0.7, 0.7, 0.7, 1.0))[:3]
             self._scaffold_actors[coll] = self.plotter.add_mesh(
-                pd, color=col, smooth_shading=False, pickable=False,
+                pd, color=col, smooth_shading=False, pickable=self._scaffold_pick,
                 name=f"scaf::{coll}", reset_camera=False)
         self._util_on = False
         if self._first_view and self._parts:
@@ -191,7 +194,7 @@ class ScaffoldViewer:
             if np.all(np.isnan(vals)):
                 # Piezas no estructurales (plataformas, rodapiés…): gris tenue
                 a = self.plotter.add_mesh(
-                    pd, color=(0.75, 0.75, 0.75), opacity=0.35, pickable=False,
+                    pd, color=(0.75, 0.75, 0.75), opacity=0.35, pickable=self._scaffold_pick,
                     reset_camera=False, name=f"scaf::{coll}", scalars=None)
                 a.mapper.ScalarVisibilityOff()
                 self._scaffold_actors[coll] = a
@@ -199,7 +202,7 @@ class ScaffoldViewer:
             pd.cell_data["Utilización"] = np.nan_to_num(vals, nan=0.0)
             a = self.plotter.add_mesh(
                 pd, scalars="Utilización", cmap=["#2b6cb0", "#38a169", "#ecc94b", "#e53e3e"],
-                clim=(0.0, 1.2), pickable=False, reset_camera=False, name=f"scaf::{coll}",
+                clim=(0.0, 1.2), pickable=self._scaffold_pick, reset_camera=False, name=f"scaf::{coll}",
                 show_scalar_bar=False)
             self._scaffold_actors[coll] = a
             bar_mapper = a.mapper
@@ -223,6 +226,51 @@ class ScaffoldViewer:
         cam.focal_point = tuple(xyz)
         cam.position = tuple(np.asarray(xyz) + d)
         self.render()
+
+    # --------------------------------------------------------------- recortes
+    def set_cutouts(self, cells) -> None:
+        """Cajas rojas translúcidas en las celdas (vano × planta) recortadas.
+        `cells`: [([(x, y) × 4], z0, z1), …] (stats["cutout_cells"] del núcleo)."""
+        import pyvista as pv
+        for a in self._cut_actors:
+            self.plotter.remove_actor(a, render=False)
+        self._cut_actors = []
+        if cells:
+            pts, faces = [], []
+            for quad, z0, z1 in cells:
+                b = len(pts)
+                pts += [(x, y, z0) for x, y in quad] + [(x, y, z1) for x, y in quad]
+                faces += [4, b, b + 1, b + 2, b + 3, 4, b + 4, b + 5, b + 6, b + 7]
+                for k in range(4):
+                    k2 = (k + 1) % 4
+                    faces += [4, b + k, b + k2, b + 4 + k2, b + 4 + k]
+            mesh = pv.PolyData(np.asarray(pts, float), np.asarray(faces))
+            self._cut_actors.append(self.plotter.add_mesh(
+                mesh, color="#e53e3e", opacity=0.18, pickable=False, reset_camera=False,
+                show_edges=False))
+            self._cut_actors.append(self.plotter.add_mesh(
+                mesh.extract_feature_edges(boundary_edges=False, feature_edges=True,
+                                           manifold_edges=False, non_manifold_edges=False,
+                                           feature_angle=30),
+                color="#c53030", line_width=1.5, pickable=False, reset_camera=False))
+        self.render()
+
+    def set_marker(self, xyz=None) -> None:
+        """Punto amarillo provisional (primer clic de un recorte)."""
+        import pyvista as pv
+        for a in self._marker_actors:
+            self.plotter.remove_actor(a, render=False)
+        self._marker_actors = []
+        if xyz is not None:
+            self._marker_actors.append(self.plotter.add_mesh(
+                pv.PolyData(np.asarray([xyz], float)), color="#ffcc00", point_size=18,
+                render_points_as_spheres=True, pickable=False, reset_camera=False))
+        self.render()
+
+    def set_scaffold_pickable(self, on: bool) -> None:
+        self._scaffold_pick = bool(on)
+        for a in self._scaffold_actors.values():
+            a.SetPickable(bool(on))
 
     # ---------------------------------------------------------------- picking
     def set_picking(self, enabled: bool, callback: Optional[Callable] = None) -> None:

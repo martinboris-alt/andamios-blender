@@ -19,10 +19,11 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from andamios_core import COLLECTIONS, ScaffoldParams, __version__, generate_parts
 
 from . import importers, style
+from .cutouts_panel import CutoutsPanel, cutout_from_clicks
 from .param_spec import CALC_GROUPS, PATH_GROUPS, SCAFFOLD_GROUPS
 from .project import ImportRef, Project
-from .widgets import (FormGroup, FormPanel, PickBanner, StatusCard, WelcomePage, big_button,
-                      dot_icon)
+from .widgets import (CollapsibleSection, FormGroup, FormPanel, PickBanner, StatusCard,
+                      WelcomePage, big_button, dot_icon)
 
 APP_NAME = "Andamios"
 MAX_RECENT = 6
@@ -390,8 +391,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # --- visor con aviso de modo picar
         self.pick_banner = PickBanner()
-        self.pick_banner.finish.connect(lambda: self.points_panel.btn_pick.setChecked(False))
-        self.pick_banner.undo.connect(lambda: self.points_panel.remove_last())
+        self.pick_banner.finish.connect(self._stop_picking)
+        self.pick_banner.undo.connect(self._pick_undo)
         vw = QtWidgets.QWidget()
         vl = QtWidgets.QVBoxLayout(vw)
         vl.setContentsMargins(0, 0, 0, 0)
@@ -475,6 +476,12 @@ class MainWindow(QtWidgets.QMainWindow):
         lay.addLayout(row)
         self.scaffold_form = FormPanel(SCAFFOLD_GROUPS, advanced_title="Más opciones")
         lay.addWidget(self.scaffold_form)
+        self.cutouts_panel = CutoutsPanel()
+        self.cutouts_panel.changed.connect(self._on_params_changed)
+        self.cutouts_panel.pick_toggled.connect(self._on_cut_pick_toggled)
+        self._cut_first = None
+        self.cutouts_section = CollapsibleSection("Recortes (huecos)", self.cutouts_panel)
+        lay.addWidget(self.cutouts_section)
         self.summary_card = QtWidgets.QFrame()
         self.summary_card.setObjectName("card")
         cl = QtWidgets.QVBoxLayout(self.summary_card)
@@ -657,7 +664,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _build_pick_shortcuts(self):
         self._pick_shortcuts = []
         for key, fn in (("Escape", self._stop_picking), ("Return", self._stop_picking),
-                        ("Enter", self._stop_picking), ("Backspace", self.points_panel.remove_last)):
+                        ("Enter", self._stop_picking), ("Backspace", self._pick_undo)):
             sc = QtGui.QShortcut(QtGui.QKeySequence(key), self)
             sc.setContext(QtCore.Qt.WindowShortcut)
             sc.activated.connect(fn)
@@ -788,11 +795,15 @@ class MainWindow(QtWidgets.QMainWindow):
         from calc.standalone import default_options
         self.calc_panel.form.set_values(default_options(**self.project.calc_options))
         self.points_panel.set_points(self.project.points)
+        self.cutouts_panel.set_cutouts(self.project.params.cutouts)
+        if self.project.params.cutouts:
+            self.cutouts_section.btn.setChecked(True)
 
     def _collect_project(self):
         self.project.points = self.points_panel.points()
         vals = self.project.params.to_dict()
         vals.update(self.params_panel.values())
+        vals["cutouts"] = self.cutouts_panel.cutouts()
         self.project.params = ScaffoldParams.from_dict(vals)
         self.project.calc_options = self.calc_panel.form.values()
 
@@ -820,6 +831,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._load_project_into_ui()
         self._regen_timer.stop()
         self.viewer.set_scaffold([])
+        self.viewer.set_cutouts([])
+        self.cutouts_panel.set_warnings([])
         self.viewer.set_path([])
         self.calc_panel.card.set_state("none", "Sin calcular",
                                        "Pulsa <b>Calcular</b> para comprobar el andamio.")
@@ -1044,6 +1057,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if self.toolbox.currentIndex() != STEP_PATH:
                 self.toolbox.setCurrentIndex(STEP_PATH)
         self.viewer.set_picking(on, self._on_picked if on else None)
+        self.pick_banner.set_mode("points")
         self.pick_banner.setVisible(on)
         for sc in self._pick_shortcuts:
             sc.setEnabled(on)
@@ -1053,6 +1067,49 @@ class MainWindow(QtWidgets.QMainWindow):
     def _stop_picking(self):
         if self.points_panel.btn_pick.isChecked():
             self.points_panel.btn_pick.setChecked(False)
+        if self.cutouts_panel.btn_pick.isChecked():
+            self.cutouts_panel.btn_pick.setChecked(False)
+
+    def _pick_undo(self):
+        if self.cutouts_panel.btn_pick.isChecked():
+            self._cut_first = None
+            self.viewer.set_marker(None)
+        else:
+            self.points_panel.remove_last()
+
+    # ------------------------------------------------------------ recortes
+    def _on_cut_pick_toggled(self, on: bool):
+        if on and not self.parts:
+            self.cutouts_panel.btn_pick.setChecked(False)
+            self.statusBar().showMessage("Genera primero el andamio (pasos 2 y 3).", 6000)
+            return
+        if on and self.points_panel.btn_pick.isChecked():
+            self.points_panel.btn_pick.setChecked(False)
+        self._cut_first = None
+        self.viewer.set_marker(None)
+        self.viewer.set_scaffold_pickable(on)   # para que el clic dé en las barras
+        self.viewer.set_picking(on, self._on_cut_picked if on else None)
+        self.pick_banner.set_mode("cut" if on else "points")
+        self.pick_banner.setVisible(on)
+        for sc in self._pick_shortcuts:
+            sc.setEnabled(on)
+        if on:
+            self.viewer.widget.setFocus()
+
+    def _on_cut_picked(self, xyz):
+        if self._cut_first is None:
+            self._cut_first = xyz
+            self.viewer.set_marker(xyz)
+            return
+        vals = self.params_panel.values()
+        pts = self.points_panel.points()
+        c = cutout_from_clicks(pts, self._cut_first, xyz,
+                               float(vals.get("floor_height", 2.0)),
+                               int(vals.get("floor_count", 1)),
+                               base_z=float(pts[0][2]) if pts else 0.0)
+        self._cut_first = None
+        self.cutouts_panel.btn_pick.setChecked(False)
+        self.cutouts_panel.add_cutout(c)
 
     def _on_picked(self, xyz):
         self.points_panel.add_point(xyz)
@@ -1090,6 +1147,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.status_chip.setText("")
         if len(pts) < 2:
             self.viewer.set_scaffold([])
+            self.viewer.set_cutouts([])
             self.parts, self.stats = [], {}
             self.summary.setText("Marca al menos <b>2 puntos</b> en el paso 2 (Recorrido).")
             self._refresh_steps()
@@ -1101,16 +1159,26 @@ class MainWindow(QtWidgets.QMainWindow):
             self._refresh_steps()
             return
         self.viewer.set_scaffold(self.parts)
+        self.viewer.set_cutouts(self.stats.get("cutout_cells"))
+        self.cutouts_panel.set_floor_count(self.project.params.floor_count)
+        self.cutouts_panel.set_warnings(self.stats.get("warnings", []))
         self._draw_path()
         if not had_parts and not self.imported:
             self.viewer.reset_camera()
         s = self.stats
+        extra = ""
+        if s.get("cutout_cells"):
+            n_cut = len(self.project.params.cutouts)
+            extra = (f"<br><span style='color:{style.FAIL}'>{n_cut} recorte{'s' if n_cut != 1 else ''}"
+                     f" ({len(s['cutout_cells'])} celdas vano×planta quitadas)</span>")
+            if s.get("girders"):
+                extra += f" · <b>{s['girders']} viga{'s' if s['girders'] != 1 else ''} puente</b>"
         self.summary.setText(
             f"<b>{s['bays']} vanos</b> · largo {s['total_length']:.2f} m · "
             f"alto {s['total_height']:.2f} m · {len(self.parts)} piezas<br>"
             f"<span style='color:{style.MUTED}'>Postes {s['poles']} · Travesaños {s['ledgers']} · "
             f"Plataformas {s['decks']} · Cruces {s['braces']} · Escaleras {s['ladders']} · "
-            f"Bandejas {s['deck_total_weight_kg']:.0f} kg</span>")
+            f"Bandejas {s['deck_total_weight_kg']:.0f} kg</span>{extra}")
         self._refresh_steps()
 
     # ============================================================ cálculo
