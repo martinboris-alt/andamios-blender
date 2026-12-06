@@ -402,6 +402,19 @@ def _wrap(text, width=48):
     return out
 
 
+_APPLIED_CUT_SIG = None   # estado de las cajas en la última generación
+
+
+def _cutout_signature():
+    return tuple((o.name,) + tuple(round(v, 4) for row in o.matrix_world for v in row)
+                 + tuple(round(v, 4) for v in o.dimensions) for o in _cutout_objects())
+
+
+def _cutouts_pending():
+    """True si las cajas han cambiado desde la última vez que se generó."""
+    return _APPLIED_CUT_SIG is not None and _cutout_signature() != _APPLIED_CUT_SIG
+
+
 def _store_stats(props, stats):
     props.last_summary = _format_summary(stats)
     props.last_warnings = "\n".join(stats.get("warnings", []) or [])
@@ -417,11 +430,15 @@ def generate_scaffold(props, context):
 
     La geometría la calcula `andamios_core.generator.generate_scaffold`; aquí
     sólo se leen las props/empties y se crean los objetos de Blender."""
-    return _core_generate_scaffold(
+    global _APPLIED_CUT_SIG
+    params = scaffold_params_from_props(props)
+    stats = _core_generate_scaffold(
         path_points_from_props(props),
-        scaffold_params_from_props(props),
+        params,
         BlenderBuilder(props),
     )
+    _APPLIED_CUT_SIG = _cutout_signature()
+    return stats
 
 
 
@@ -563,9 +580,8 @@ def _path_signature(props):
         else:
             t = item.obj.matrix_world.translation
             sig.append((item.obj.name, round(t.x, 6), round(t.y, 6), round(t.z, 6)))
-    for o in _cutout_objects():   # mover / escalar una caja de recorte también regenera
-        sig.append((o.name,) + tuple(round(v, 5) for row in o.matrix_world for v in row)
-                   + tuple(round(v, 5) for v in o.dimensions))
+    # Las cajas de recorte NO entran: mover una caja no regenera (sería muy lento
+    # con andamios grandes). Se aplican con el botón «Aplicar recortes».
     return tuple(sig)
 
 
@@ -1461,13 +1477,28 @@ class ANDAMIOS_OT_cutout_add(Operator):
             o.select_set(False)
         obj.select_set(True)
         context.view_layer.objects.active = obj
+        self.report({'INFO'}, "Caja de recorte añadida: colócala con G (mover) y S (escalar) "
+                              "y pulsa «Aplicar recortes».")
+        return {'FINISHED'}
+
+
+class ANDAMIOS_OT_cutout_apply(Operator):
+    """Regenera el andamio quitando lo que tapan las cajas de recorte"""
+    bl_idname = "andamios.cutout_apply"
+    bl_label = "Aplicar recortes"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        props = context.scene.andamios_props
+        if len(_path_objects(props)) < 2:
+            self.report({'WARNING'}, "Define primero la trayectoria (al menos 2 puntos).")
+            return {'CANCELLED'}
         try:
-            stats = generate_scaffold(props, context)
-            _store_stats(props, stats)
+            _store_stats(props, generate_scaffold(props, context))
         except Exception as e:  # noqa: BLE001
             self.report({'ERROR'}, str(e))
-        self.report({'INFO'}, "Caja de recorte añadida: muévela (G) y escálala (S) sobre el "
-                              "andamio y pulsa Generar (o activa Auto-actualizar).")
+            return {'CANCELLED'}
+        self.report({'INFO'}, props.last_summary)
         return {'FINISHED'}
 
 
@@ -1488,12 +1519,6 @@ class ANDAMIOS_OT_cutout_remove(Operator):
             bpy.data.objects.remove(o, do_unlink=True)
             if mesh and mesh.users == 0:
                 bpy.data.meshes.remove(mesh)
-        props = context.scene.andamios_props
-        if len(_path_objects(props)) >= 2:
-            try:
-                _store_stats(props, generate_scaffold(props, context))
-            except Exception as e:  # noqa: BLE001
-                self.report({'ERROR'}, str(e))
         return {'FINISHED'}
 
 
@@ -1879,9 +1904,16 @@ class ANDAMIOS_PT_panel(Panel):
                 r.prop(o, "hide_viewport", text="", emboss=False)
             tip = box.column(align=True)
             tip.scale_y = 0.75
-            tip.label(text="Muévela (G) / escálala (S) sobre el andamio.", icon='INFO')
-            if not props.auto_update:
-                tip.label(text="Pulsa Generar, o activa Auto-actualizar.")
+            tip.label(text="Colócala con G (mover) y S (escalar).", icon='INFO')
+        pending = _cutouts_pending()
+        if boxes or pending:
+            if pending:
+                warn = box.row()
+                warn.alert = True
+                warn.label(text="Cambios en las cajas sin aplicar", icon='ERROR')
+            row = box.row()
+            row.scale_y = 1.3
+            row.operator("andamios.cutout_apply", icon='MOD_BOOLEAN', depress=pending)
 
         # ── Catálogo Ringlock EU de bandejas (Fase 1) ───────────────────────
         box = layout.box()
@@ -1990,6 +2022,7 @@ CLASSES = (
     ANDAMIOS_OT_ladder_remove,
     ANDAMIOS_OT_generate,
     ANDAMIOS_OT_cutout_add,
+    ANDAMIOS_OT_cutout_apply,
     ANDAMIOS_OT_cutout_remove,
     ANDAMIOS_OT_cutout_select,
     ANDAMIOS_OT_clear,
