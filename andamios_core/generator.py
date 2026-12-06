@@ -337,10 +337,15 @@ def _box_cells(box, nodes_front, nodes_back, n_bays, floor_count, ref_z, floor_h
     return got
 
 
-def generate_scaffold(points, params, builder):
+def generate_scaffold(points, params, builder, cells_out=None):
     """Build the scaffold along the polyline `points` (list of XYZ) using
     `params` (ScaffoldParams or any object with the same attributes) and emit
-    every piece through `builder`. Return a stats dict."""
+    every piece through `builder`. Return a stats dict.
+
+    `cells_out` (lista, opcional): se rellena con la cuadrícula completa de
+    celdas vano × planta, haya o no recortes, como dicts
+    {"bay", "floor", "segment", "quad": [(x, y) × 4], "z0", "z1"} (quad = delante
+    i, delante i+1, detrás i+1, detrás i). Sirve para detectar choques."""
     B = builder
     P, forwards, perps, seg_lens, front_corners, back_corners = _compute_path_geometry(points, params)
     n_segs = len(seg_lens)  # accounts for the closing segment in loop mode
@@ -585,6 +590,14 @@ def generate_scaffold(points, params, builder):
         if lo == 1 or n in grounded:
             return 0, hi
         return node_hang.get(n, lo - 1), hi
+
+    if cells_out is not None:
+        for ci in range(n_bays):
+            q = [nodes_front[ci], nodes_front[ci + 1], nodes_back[ci + 1], nodes_back[ci]]
+            for cf in range(1, floor_count + 1):
+                z0 = nodes_front[ci].z + (cf - 1) * floor_h
+                cells_out.append({"bay": ci, "floor": cf, "segment": bay_segment[ci],
+                                  "quad": [(v.x, v.y) for v in q], "z0": z0, "z1": z0 + floor_h})
 
     if cut:
         for (ci, cf) in sorted(cut):

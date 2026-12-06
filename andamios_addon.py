@@ -1095,6 +1095,13 @@ class ANDAMIOS_Props(PropertyGroup):
 
     last_summary: StringProperty(default="")
     last_warnings: StringProperty(default="")
+    clash_collection: PointerProperty(
+        name="Edificio",
+        type=bpy.types.Collection,
+        description="Colección con la geometría del edificio para detectar choques "
+                    "(si se deja vacía, se usan los objetos seleccionados)",
+    )
+    clash_parts: StringProperty(default="")
 
     # ------------------------------------------------------------------
     # Propiedades del módulo de cálculo estructural (calc/)
@@ -1479,6 +1486,231 @@ class ANDAMIOS_OT_cutout_add(Operator):
         context.view_layer.objects.active = obj
         self.report({'INFO'}, "Caja de recorte añadida: colócala con G (mover) y S (escalar) "
                               "y pulsa «Aplicar recortes».")
+        return {'FINISHED'}
+
+
+# ---------------------------------------------------------------------------
+# Choques con el edificio
+# ---------------------------------------------------------------------------
+
+_CLASH_INSET = 0.03          # m: un roce de menos de 3 cm no cuenta como choque
+_CLASH_TAG = "andamio_choque"
+
+
+def _clash_building_objects(props, context):
+    """Mallas del edificio: la colección elegida o, si no hay, la selección."""
+    skip = set()
+    for name in (SCAFFOLD_COLLECTION, CUTOUT_COLLECTION):
+        coll = bpy.data.collections.get(name)
+        if coll:
+            skip.update(o.name for o in coll.all_objects)
+    skip.update(o.name for o in _path_objects(props))
+    if props.clash_collection is not None:
+        pool = props.clash_collection.all_objects
+    else:
+        pool = context.selected_objects
+    return [o for o in pool if o.type == 'MESH' and o.name not in skip]
+
+
+def _clash_bvh(objs, context):
+    from mathutils.bvhtree import BVHTree
+    dg = context.evaluated_depsgraph_get()
+    verts, polys = [], []
+    for o in objs:
+        ev = o.evaluated_get(dg)
+        me = ev.to_mesh()
+        try:
+            mw = ev.matrix_world
+            base = len(verts)
+            verts.extend(mw @ v.co for v in me.vertices)
+            polys.extend(tuple(base + i for i in p.vertices) for p in me.polygons)
+        finally:
+            ev.to_mesh_clear()
+    if not polys:
+        return None
+    return BVHTree.FromPolygons(verts, polys)
+
+
+def _cell_hits_building(bvh, cell):
+    """True si la celda (prisma vano × planta, encogido 3 cm) toca el edificio
+    o está metida dentro."""
+    from mathutils.bvhtree import BVHTree
+    quad = [Vector((x, y)) for x, y in cell["quad"]]
+    ctr = sum(quad, Vector((0.0, 0.0))) / 4.0
+    q2 = []
+    for v in quad:
+        d = v - ctr
+        L = d.length
+        q2.append(v - d * min(0.45, _CLASH_INSET / L) if L > 1e-9 else v)
+    z0, z1 = cell["z0"] + _CLASH_INSET, cell["z1"] - _CLASH_INSET
+    verts = [Vector((v.x, v.y, z0)) for v in q2] + [Vector((v.x, v.y, z1)) for v in q2]
+    faces = [(0, 1, 2, 3), (4, 7, 6, 5), (0, 4, 5, 1), (1, 5, 6, 2), (2, 6, 7, 3), (3, 7, 4, 0)]
+    if bvh.overlap(BVHTree.FromPolygons(verts, faces)):
+        return True
+    c3 = Vector((ctr.x, ctr.y, (z0 + z1) * 0.5))
+    loc, nrm, _i, dist = bvh.find_nearest(c3)
+    return loc is not None and (c3 - loc).dot(nrm) < 0.0
+
+
+def _parts_touching_building(bvh, parts):
+    """Barras (tubos) que atraviesan una superficie del edificio. Se ignoran
+    anclajes y husillos, que tocan la fachada / el suelo a propósito."""
+    out = []
+    for p in parts:
+        if p.kind != "tube" or p.name.startswith(("Tie_", "Jack_")):
+            continue
+        a, b = Vector(p.geom["p1"]), Vector(p.geom["p2"])
+        d = b - a
+        L = d.length
+        if L < 0.05:
+            continue
+        d.normalize()
+        hit = bvh.ray_cast(a + d * 0.02, d, L - 0.04)
+        if hit[0] is not None:
+            out.append(p.name)
+    return out
+
+
+_CLASH_LABELS = (("Pole_", "postes"), ("Ledger_", "travesaños"), ("Girder_", "vigas puente"),
+                 ("Brace_", "cruces"), ("HBrace_", "cruces"), ("Rail_", "barandillas"),
+                 ("Toe_", "rodapiés"), ("Ladder_", "escaleras"))
+
+
+def _clash_summary(names):
+    counts = {}
+    for n in names:
+        lab = next((l for pre, l in _CLASH_LABELS if n.startswith(pre)), "otras piezas")
+        counts[lab] = counts.get(lab, 0) + 1
+    return ", ".join(f"{v} {k}" for k, v in counts.items())
+
+
+def _remove_auto_clash_boxes():
+    coll = bpy.data.collections.get(CUTOUT_COLLECTION)
+    n = 0
+    for o in list(coll.all_objects) if coll else []:
+        if o.get(_CLASH_TAG):
+            mesh = o.data
+            bpy.data.objects.remove(o, do_unlink=True)
+            if mesh and mesh.users == 0:
+                bpy.data.meshes.remove(mesh)
+            n += 1
+    return n
+
+
+def _new_box_object(context, box, name, color, tag=None):
+    """Objeto caja (cubo de 1 m escalado) a partir de {"center", "axes"} (semiejes)."""
+    from mathutils import Matrix
+    mesh = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0)
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new(name, mesh)
+    _cutout_collection(context).objects.link(obj)
+    a = [Vector(v) * 2.0 for v in box["axes"]]
+    M = Matrix.Identity(4)
+    for r in range(3):
+        M[r][0], M[r][1], M[r][2], M[r][3] = a[0][r], a[1][r], a[2][r], box["center"][r]
+    obj.matrix_world = M
+    obj.display_type = 'WIRE'
+    obj.show_in_front = True
+    obj.color = color
+    obj.hide_render = True
+    obj["andamio_recorte"] = True
+    if tag:
+        obj[tag] = True
+    return obj
+
+
+class ANDAMIOS_OT_clash_detect(Operator):
+    """Busca qué vanos y plantas del andamio se meten en el edificio, los quita con
+    cajas de recorte (naranjas) y avisa de las barras que aún lo tocan"""
+    bl_idname = "andamios.clash_detect"
+    bl_label = "Detectar choques y recortar"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        from andamios_core.clash import clash_boxes
+        from andamios_core.parts import PartsBuilder
+        props = context.scene.andamios_props
+        if len(_path_objects(props)) < 2:
+            self.report({'WARNING'}, "Define primero la trayectoria (al menos 2 puntos).")
+            return {'CANCELLED'}
+        objs = _clash_building_objects(props, context)
+        if not objs:
+            self.report({'WARNING'}, "Elige la colección del edificio (o selecciona sus objetos).")
+            return {'CANCELLED'}
+        bvh = _clash_bvh(objs, context)
+        if bvh is None:
+            self.report({'WARNING'}, "El edificio no tiene caras.")
+            return {'CANCELLED'}
+        _remove_auto_clash_boxes()
+        pts = path_points_from_props(props)
+        cells = []
+        _core_generate_scaffold(pts, scaffold_params_from_props(props), PartsBuilder(),
+                                cells_out=cells)
+        hits = {(c["bay"], c["floor"]) for c in cells if _cell_hits_building(bvh, c)}
+        boxes = clash_boxes(cells, hits)
+        for b in boxes:
+            _new_box_object(context, b, "Choque", (1.0, 0.55, 0.0, 1.0), _CLASH_TAG)
+        # Aplicar y comprobar lo que queda
+        stats = generate_scaffold(props, context)
+        _store_stats(props, stats)
+        pb = PartsBuilder()
+        _core_generate_scaffold(pts, scaffold_params_from_props(props), pb)
+        touching = _parts_touching_building(bvh, pb.parts)
+        props.clash_parts = ",".join(touching)
+        msgs = []
+        if hits:
+            msgs.append(f"Choques con el edificio: {len(hits)} celdas (vano × planta) quitadas "
+                        f"con {len(boxes)} caja{'s' if len(boxes) != 1 else ''} naranja"
+                        f"{'s' if len(boxes) != 1 else ''}.")
+        if touching:
+            msgs.append(f"Aún tocan el edificio: {_clash_summary(touching)}. Pulsa «Seleccionar "
+                        f"piezas que chocan» para verlas; mueve la trayectoria o añade una caja.")
+        if msgs:
+            props.last_warnings = "\n".join(msgs + ([props.last_warnings] if props.last_warnings else []))
+        if not hits and not touching:
+            self.report({'INFO'}, "Sin choques con el edificio.")
+        else:
+            self.report({'WARNING'} if touching else {'INFO'}, " ".join(msgs))
+        return {'FINISHED'}
+
+
+class ANDAMIOS_OT_clash_clear(Operator):
+    """Borra las cajas de recorte creadas por «Detectar choques» y regenera"""
+    bl_idname = "andamios.clash_clear"
+    bl_label = "Quitar recortes por choque"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        props = context.scene.andamios_props
+        n = _remove_auto_clash_boxes()
+        props.clash_parts = ""
+        if n and len(_path_objects(props)) >= 2:
+            _store_stats(props, generate_scaffold(props, context))
+        self.report({'INFO'}, f"{n} caja(s) de choque borradas.")
+        return {'FINISHED'}
+
+
+class ANDAMIOS_OT_clash_select(Operator):
+    """Selecciona las barras del andamio que todavía tocan el edificio"""
+    bl_idname = "andamios.clash_select"
+    bl_label = "Seleccionar piezas que chocan"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        names = [n for n in context.scene.andamios_props.clash_parts.split(",") if n]
+        for o in context.selected_objects:
+            o.select_set(False)
+        found = [bpy.data.objects.get(n) for n in names]
+        found = [o for o in found if o is not None]
+        for o in found:
+            o.hide_set(False)
+            o.select_set(True)
+        if found:
+            context.view_layer.objects.active = found[0]
+        self.report({'INFO'}, f"{len(found)} pieza(s) seleccionadas (pulsa . del teclado numérico para centrar).")
         return {'FINISHED'}
 
 
@@ -1915,6 +2147,29 @@ class ANDAMIOS_PT_panel(Panel):
             row.scale_y = 1.3
             row.operator("andamios.cutout_apply", icon='MOD_BOOLEAN', depress=pending)
 
+        # ── Choques con el edificio ─────────────────────────────────────────
+        box = layout.box()
+        box.label(text="Choques con el edificio", icon='MOD_PHYSICS')
+        hint = box.column(align=True)
+        hint.scale_y = 0.75
+        for ln in _wrap("Quita automáticamente los vanos y plantas que se meten en el "
+                        "edificio (balcones, cornisas…) con cajas naranjas, y avisa de "
+                        "las barras que aún lo tocan."):
+            hint.label(text=ln)
+        box.prop(props, "clash_collection")
+        row = box.row()
+        row.scale_y = 1.3
+        row.operator("andamios.clash_detect", icon='VIEWZOOM')
+        coll = bpy.data.collections.get(CUTOUT_COLLECTION)
+        if coll and any(o.get("andamio_choque") for o in coll.all_objects):
+            box.operator("andamios.clash_clear", icon='TRASH')
+        if props.clash_parts:
+            n = len([x for x in props.clash_parts.split(",") if x])
+            r = box.row()
+            r.alert = True
+            r.label(text=f"{n} barra(s) aún tocan el edificio", icon='ERROR')
+            box.operator("andamios.clash_select", icon='RESTRICT_SELECT_OFF')
+
         # ── Catálogo Ringlock EU de bandejas (Fase 1) ───────────────────────
         box = layout.box()
         box.label(text="Bandejas — Catálogo Ringlock EU", icon='MESH_PLANE')
@@ -2023,6 +2278,9 @@ CLASSES = (
     ANDAMIOS_OT_generate,
     ANDAMIOS_OT_cutout_add,
     ANDAMIOS_OT_cutout_apply,
+    ANDAMIOS_OT_clash_detect,
+    ANDAMIOS_OT_clash_clear,
+    ANDAMIOS_OT_clash_select,
     ANDAMIOS_OT_cutout_remove,
     ANDAMIOS_OT_cutout_select,
     ANDAMIOS_OT_clear,
